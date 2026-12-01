@@ -568,9 +568,10 @@ fn handle_connection(socket: StreamSocket, context: Arc<ConnectionContext>) {
 
                 if last_chunk {
                     let transfer = incoming.take().expect("incoming exists");
+                    let save_root = transfer.save_root.clone();
                     match finish_transfer(
                         transfer,
-                        &context.save_dir.get(),
+                        &save_root,
                         &context.events,
                         &context.encryption,
                         context.pairing.as_ref(),
@@ -657,6 +658,9 @@ struct Incoming {
     size: Option<u64>,
     dest: PathBuf,
     staging_dir: PathBuf,
+    /// Save folder captured when the transfer started. Finalization uses this
+    /// snapshot so a preference change cannot move an in-flight file.
+    save_root: PathBuf,
     file: Option<File>,
     bytes: u64,
     started: Instant,
@@ -718,8 +722,9 @@ fn start_transfer(
 ) -> Result<Incoming> {
     // Refuse before writing: an announced transfer that cannot fit must not
     // consume the little free space that is left.
+    let save_root = context.save_dir.get();
     security::check_announced_size(size)?;
-    security::ensure_free_space(&context.save_dir.get(), size)?;
+    security::ensure_free_space(&save_root, size)?;
     let staging_dir = staging_root().join(format!("kalo-{id}"));
     security::create_private_dir(&staging_dir)
         .with_context(|| format!("create staging directory {staging_dir:?}"))?;
@@ -756,6 +761,7 @@ fn start_transfer(
         size,
         dest,
         staging_dir,
+        save_root,
         file: Some(file),
         bytes: 0,
         started: Instant::now(),
