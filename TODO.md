@@ -115,6 +115,10 @@
 - [ ] **Pairing fingerprint verification.** Add an out-of-band fingerprint
       comparison or QR/display code so users can verify the pinned identity
       instead of trusting the first SPAKE2 exchange.
+- [ ] **Revisit RUSTSEC-2026-0620.** The advisory affects only the nightly
+      AVX-512 backend of `curve25519-dalek 4.1.3`, which Kalo never builds;
+      `.cargo/audit.toml` records the scoped ignore. Drop the ignore once
+      `spake2` supports `curve25519-dalek >= 5.1.0`.
 
 ## Engineering
 
@@ -123,6 +127,13 @@
       a single receiver status source, stale `Release` isolation, shared
       receiver supervision, discovery cleanup, per-status stall policies,
       interval-based watchdogs, pairing timeouts and periodic staging recovery.
+- [x] Second state-machine pass: honour a Stop that arrives during the Blueman
+      handoff, parse Blueman plugin names exactly, bound `gsettings` calls,
+      retry startup restoration and deduplicate restore logs, reject a second
+      pairing request and expire stale prompts, ignore stale file-picker
+      results, save preferences without touching the keyring, pin the save
+      folder per transfer on Linux and Windows, report real tray status, and
+      clean up OPP objects created after a preflight timeout.
 - [x] Add CI for `fmt`, `clippy`, tests, Linux package builds, a Windows
       `clippy`/test job and rolling GitHub downloads for the latest successful
       `.deb`, Arch `kalo-git` package, Windows ZIP and Windows `.exe`. The

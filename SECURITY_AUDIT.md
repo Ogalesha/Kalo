@@ -2,8 +2,10 @@
 
 Date: 2026-11-21/22
 Baseline: `86082ae` (`Add per-sender folders, keyring storage, and authenticated pairing`)
-Status: findings and fixes are in the working tree; nothing in this audit was
-committed or pushed.
+Status: the findings and fixes were committed as `beb1bb7` and pushed to
+`main`; follow-up hardening (`5cf9983`, `59d0b63`, `89a40e0`, `5983374`,
+`3516d2e`, `8becace`) continued the same work. The counts, evidence and
+limitations below describe the audit at its baseline.
 
 This document records a full audit of the repository, the fixes applied, the
 tests that exercise them, and what remains. It is not a claim that Kalo has
@@ -74,7 +76,7 @@ database were contacted.
 
 ## 4. Findings
 
-Eighteen findings were confirmed and remediated in the working tree: 2 High,
+Eighteen findings were confirmed and remediated in the audit commit: 2 High,
 7 Medium, 8 Low, and 1 Informational. `Fixed` means the code change and the
 listed verification exist; it does not mean the class of bug is impossible.
 
@@ -482,7 +484,7 @@ Kalo does not call `lru` directly; the exposed path is iced's internal cache.
 ## 7. Conclusion
 
 All eighteen confirmed findings have a code fix and, where practical, a
-regression test in the working tree. Two High findings affected paired-device
+regression test in the audit commit. Two High findings affected paired-device
 authentication and persisted trust integrity; both are closed by the changes
 above. The remaining risks are documented rather than hidden. The project
 should be re-audited after dependency updates, before a stable release, and

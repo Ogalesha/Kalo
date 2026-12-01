@@ -2,7 +2,10 @@
 
 Baseline: `86082ae`
 Date: 2026-11-21/22
-State: all audit changes are in the working tree, uncommitted and unpushed.
+State: the audit changes were committed as `beb1bb7` and pushed to `main`;
+follow-up hardening landed in `5cf9983`, `59d0b63`, `89a40e0`, `5983374`,
+`3516d2e` and `8becace`. The counts and evidence below describe the audit
+and its validation at that baseline.
 
 This is the change log for the audit described in `SECURITY_AUDIT.md`. It
 maps every confirmed finding to its fix, test, and validation evidence.
@@ -12,10 +15,10 @@ maps every confirmed finding to its fix, test, and validation evidence.
 | Category | Count |
 | --- | --- |
 | Confirmed findings | 18 |
-| Fixed in the working tree | 18 |
+| Fixed in the audit commit `beb1bb7` | 18 |
 | Unresolved confirmed code findings | 0 |
 | High / Medium / Low / Informational | 2 / 7 / 8 / 1 |
-| New or strengthened regression tests | 15+ (full suite: 143) |
+| New or strengthened regression tests | 15+ (audit suite: 143; current suite: 176) |
 | Dependencies updated | 0 |
 | Known `cargo audit` vulnerabilities | 0 |
 | Remaining `cargo audit` warnings | 6 |
@@ -158,11 +161,17 @@ the advisory recommends `>= 0.18.2`, but `cryoglyph` pins the 0.16 line and no
 newer release exists. No supported upgrade was available without an unrelated
 iced dependency change.
 
+The current advisory database additionally flags RUSTSEC-2026-0620 in
+`curve25519-dalek 4.1.3` (pulled by `spake2`). Its AVX-512 IFMA backend is
+only built and selected by nightly Rust, so stable builds use an unaffected
+backend. `.cargo/audit.toml` records a scoped ignore with the condition for
+removing it, and the CI audit stays fatal for every other advisory.
+
 ## 6. Environment limits and unresolved issues
 
 - No physical Windows 10/11 machine was available. Windows-specific changes
-  were cross-compiled and Clippy-checked, not run. Native Windows CI exists
-  but has not run on these uncommitted changes.
+  were cross-compiled and Clippy-checked, not run. Native Windows CI runs on
+  every push to `main`.
 - macOS could not be type-checked locally because the Darwin SDK/C headers
   required by `ring` are missing. CI builds macOS. macOS cannot receive OPP by
   design, so it still cannot complete the incremental pairing exchange.
@@ -181,9 +190,9 @@ iced dependency change.
 
 ## 7. Next steps
 
-1. Review and commit the audit changes after explicit authorization.
-2. Let CI run the Linux, Windows, macOS, Arch, fuzz, and dependency-audit jobs
-   on the committed tree.
+1. The audit changes were reviewed and committed as `beb1bb7`.
+2. CI runs the Linux, Windows, macOS, Arch, fuzz, and dependency-audit jobs
+   on every push to `main`.
 3. Validate on physical Windows 10/11 hardware: pairing, Windows staging
    path, downgrade rejection, reply cap, and the LocalAppData migration.
 4. Validate on a real Linux/BlueZ desktop with two adapters and at least one
@@ -191,23 +200,27 @@ iced dependency change.
    and disconnect/cancel paths.
 5. Revisit the `lru` advisory when iced/cryoglyph publish a compatible
    update; run `cargo audit` and the full validation again.
-6. Consider artifact signing/provenance and a `cargo-deny` configuration if
+6. Revisit RUSTSEC-2026-0620 (`curve25519-dalek` AVX-512 backend, nightly
+   only) when `spake2` supports `curve25519-dalek >= 5.1.0`; keep the scoped
+   ignore in `.cargo/audit.toml` only while builds stay on stable Rust.
+7. Consider artifact signing/provenance and a `cargo-deny` configuration if
    the project wants an additional CI gate.
-7. Re-audit after any change to pairing, trust persistence, crypto
+8. Re-audit after any change to pairing, trust persistence, crypto
    containers, or the receive pipeline.
 
 ## SECURITY AUDIT RESULTS
 
 **Assessment:** the audit confirmed 18 actionable findings and fixed all of
-them in the working tree: 2 High, 7 Medium, 8 Low, and 1 Informational. The
+them in the audit commit: 2 High, 7 Medium, 8 Low, and 1 Informational. The
 two High findings were a paired-address downgrade path and a trust-store
 persistence rollback race; both affected core pairing guarantees. The
 remaining findings were availability/resource-exhaustion issues, local
 filesystem exposure windows, defense-in-depth gaps, and CI hardening. The
-final suite has 143 passing tests, Clippy and rustfmt are clean, the release
-build and Windows cross-target Clippy succeed, `cargo audit` reports 0 known
-vulnerabilities and 6 warnings, and both fuzz targets ran millions of
-executions without a crash after the one sanitizer bug they found was fixed.
+audit closed with 143 passing tests (the current suite has 176), Clippy and
+rustfmt clean, the release build and Windows cross-target Clippy succeed,
+`cargo audit` reports 0 known vulnerabilities and 6 warnings, and both fuzz
+targets ran millions of executions without a crash after the one sanitizer
+bug they found was fixed.
 This is a materially stronger posture, not proof of zero vulnerabilities.
 
 **Five most important findings:**
