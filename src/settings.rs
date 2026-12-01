@@ -209,6 +209,26 @@ impl Settings {
         }
     }
 
+    /// Save preferences that do not change the encryption secret (theme, save
+    /// folder). The keyring is deliberately not touched: it can prompt or
+    /// block, and a theme toggle must not depend on it. A secret already
+    /// persisted in the file (the keyring-unavailable fallback) is preserved;
+    /// an in-memory secret that was never written to the file is not copied
+    /// into it.
+    pub fn save_preferences(&self) -> Result<()> {
+        self.save_preferences_to(&paths::settings_file())
+    }
+
+    pub fn save_preferences_to(&self, path: &Path) -> Result<()> {
+        let mut persisted = self.clone();
+        persisted.encryption_passphrase = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Settings>(&raw).ok())
+            .map(|existing| existing.encryption_passphrase)
+            .unwrap_or_default();
+        Self::save_to(&persisted, path)
+    }
+
     /// File-only save. Used by the fallback path and by tests.
     pub fn save_to(&self, path: &Path) -> Result<()> {
         write_json(path, self).context("save settings")
@@ -322,6 +342,48 @@ mod tests {
         let (loaded, warning) = Settings::load_from(&path);
         assert!(warning.is_none());
         assert_eq!(loaded, settings);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn preference_save_preserves_a_file_fallback_secret() {
+        let dir = temp_dir();
+        let path = dir.join("settings.json");
+        let original = Settings {
+            encryption_passphrase: "file fallback secret".into(),
+            ..Settings::default()
+        };
+        original.save_to(&path).unwrap();
+
+        let mut changed = original.clone();
+        changed.theme = ThemeKind::Light;
+        changed.encryption_passphrase = "a different in-memory value".into();
+        changed.save_preferences_to(&path).unwrap();
+
+        let (loaded, warning) = Settings::load_from(&path);
+        assert!(warning.is_none());
+        assert_eq!(loaded.theme, ThemeKind::Light);
+        assert_eq!(loaded.encryption_passphrase, "file fallback secret");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn preference_save_does_not_write_a_keyring_only_secret() {
+        let dir = temp_dir();
+        let path = dir.join("settings.json");
+        let settings = Settings {
+            theme: ThemeKind::Light,
+            encryption_passphrase: "keyring only secret".into(),
+            ..Settings::default()
+        };
+        // Simulate the normal keyring path: the file holds no secret.
+        let mut on_disk = settings.clone();
+        on_disk.encryption_passphrase.clear();
+        on_disk.save_to(&path).unwrap();
+
+        settings.save_preferences_to(&path).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("keyring only secret"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

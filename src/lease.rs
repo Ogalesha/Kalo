@@ -135,18 +135,8 @@ struct LeaseLock {
 struct LeaseMarker {
     version: u32,
     token: String,
-    phase: MarkerPhase,
     original_plugin_list: String,
     created_unix: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum MarkerPhase {
-    /// The marker exists, but Blueman may not be disabled yet.
-    Disabling,
-    /// Blueman's plugin was successfully unloaded.
-    Disabled,
 }
 
 impl LeaseHandle {
@@ -357,7 +347,6 @@ impl LeaseHandle {
         let marker = LeaseMarker {
             version: MARKER_VERSION,
             token: yielded.token.clone(),
-            phase: MarkerPhase::Disabling,
             original_plugin_list: yielded.original_plugin_list.clone(),
             created_unix: yielded.created_unix,
         };
@@ -386,7 +375,6 @@ impl LeaseHandle {
             LeaseMarker {
                 version: MARKER_VERSION,
                 token: yielded.token.clone(),
-                phase: MarkerPhase::Disabled,
                 original_plugin_list: yielded.original_plugin_list.clone(),
                 created_unix: yielded.created_unix,
             }
@@ -405,7 +393,6 @@ impl LeaseHandle {
             .map(|yielded| LeaseMarker {
                 version: MARKER_VERSION,
                 token: yielded.token.clone(),
-                phase: MarkerPhase::Disabled,
                 original_plugin_list: yielded.original_plugin_list.clone(),
                 created_unix: yielded.created_unix,
             })
@@ -512,6 +499,7 @@ pub async fn begin(
     match blueman::transfer_service_loaded(conn).await {
         Ok(Some(true)) => {
             let original = blueman::plugin_list_snapshot()
+                .await
                 .context("snapshot Blueman's plugin list before pausing it")?;
             let token = Uuid::new_v4().simple().to_string();
             lease.install_yielded(Yielded {
@@ -577,8 +565,12 @@ pub async fn begin(
     }
 
     // The handoff may have consumed most of the original arm timeout. If the
-    // user cancelled meanwhile, `end` owns the cleanup instead.
-    lease.refresh_arm_deadline(Instant::now() + ARM_TIMEOUT);
+    // user cancelled meanwhile, `end` owns the cleanup instead: do not wake the
+    // receiver for a window that is already closing. The lease tick sees
+    // `Stopping` and restores Blueman.
+    if !lease.refresh_arm_deadline(Instant::now() + ARM_TIMEOUT) {
+        return Ok(());
+    }
     receiver.wake();
     Ok(())
 }
@@ -599,7 +591,7 @@ pub async fn end(
     }
 
     if let Some(registration) = registration.take() {
-        crate::agent::release_registration(conn, &registration, receiver, reason).await;
+        crate::agent::release_registration(conn, &registration, receiver, reason, events).await;
     } else if receiver.is_active() {
         receiver.mark_lost(reason);
     }
@@ -724,7 +716,7 @@ async fn restore_marker(
     // "no overrides" value and relies on Blueman's autoload; it does not
     // unload a plugin that is already loaded. An explicit `!TransferService`
     // entry does unload it, which is the state the user asked for.
-    blueman::restore_plugin_list(&marker.original_plugin_list)?;
+    blueman::restore_plugin_list(&marker.original_plugin_list).await?;
 
     if explicit_disable {
         return Ok(());
@@ -769,7 +761,7 @@ async fn restore_marker(
                 // Put the user's exact list back. An empty list means "no
                 // overrides" and does not unload the plugin that is already
                 // loaded, so this leaves no explicit entry behind.
-                blueman::restore_plugin_list(&marker.original_plugin_list)?;
+                blueman::restore_plugin_list(&marker.original_plugin_list).await?;
                 // Blueman applies GSettings changes asynchronously. Keep
                 // checking for a whole settle window so a late write cannot
                 // undo the restore after it has already returned.
@@ -981,14 +973,12 @@ mod tests {
         let marker = LeaseMarker {
             version: MARKER_VERSION,
             token: "abc".into(),
-            phase: MarkerPhase::Disabled,
             original_plugin_list: "@as []".into(),
             created_unix: 123,
         };
         write_marker_at(&path, &marker).unwrap();
         let loaded = read_marker_at(&path).unwrap().unwrap();
         assert_eq!(loaded.token, "abc");
-        assert_eq!(loaded.phase, MarkerPhase::Disabled);
         assert_eq!(loaded.original_plugin_list, "@as []");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1194,7 +1184,6 @@ mod tests {
         let marker = LeaseMarker {
             version: MARKER_VERSION,
             token: "ours".into(),
-            phase: MarkerPhase::Disabled,
             original_plugin_list: "@as []".into(),
             created_unix: 1,
         };
@@ -1213,7 +1202,6 @@ mod tests {
         let marker = LeaseMarker {
             version: MARKER_VERSION + 1,
             token: "future".into(),
-            phase: MarkerPhase::Disabled,
             original_plugin_list: "@as []".into(),
             created_unix: 1,
         };

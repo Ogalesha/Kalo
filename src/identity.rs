@@ -49,8 +49,9 @@ const PAIR_MAGIC: &str = "KALOPAIR1";
 /// Pairing objects are small JSON documents; anything larger is hostile.
 pub(crate) const MAX_PAIR_BYTES: u64 = 64 * 1024;
 /// A pending pairing is abandoned after this long. The two OPP transfers that
-/// carry the request and the response each have their own deadlines.
-const PAIRING_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+/// carry the request and the response each have their own deadlines. The UI
+/// uses the same value to stop showing a request that will never be answered.
+pub const PAIRING_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 /// Incoming pairing requests bypass the file prompt, so a nearby device can
 /// create pending state without user interaction. Bound that state: each
 /// request is small, but an attacker must not be able to allocate an
@@ -634,6 +635,12 @@ impl PairingManager {
         let (request, state) = start_pairing(&self.identity, passphrase)?;
         let mut pending = self.pending.lock().expect("pairing lock");
         pending.cleanup();
+        if pending.outgoing.contains_key(&key) {
+            bail!(
+                "a pairing request to this device is already in progress; \
+                 wait for it to finish or expire"
+            );
+        }
         if pending.incoming.contains_key(&key) {
             bail!("the other device already started pairing; finish or cancel that first");
         }
@@ -1103,6 +1110,19 @@ mod tests {
         // The first handshake is still intact and can be completed.
         let (confirm, _) = finish_initiator(&alice, alice_state, &response1).unwrap();
         manager.handle_bytes("AA:BB", &confirm, PASSPHRASE).unwrap();
+    }
+
+    #[test]
+    fn a_second_outgoing_request_waits_for_the_first() {
+        let alice = identity("Alice");
+        let manager = PairingManager::new(alice, TrustStore::in_memory(), EventSink::new(32));
+
+        manager.begin("AA:BB", PASSPHRASE).unwrap();
+        let error = match manager.begin("AA:BB", PASSPHRASE) {
+            Ok(_) => panic!("a second outgoing request must not replace the first"),
+            Err(error) => error,
+        };
+        assert!(format!("{error:#}").contains("already in progress"));
     }
 
     #[test]

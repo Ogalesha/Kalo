@@ -18,7 +18,7 @@ use crate::events::{
     Event, EventSink, LeaseStatus, ReceiverStatus, format_bytes, send_progress_summary,
     transfer_fraction,
 };
-use crate::identity::{DeviceIdentity, PairingManager};
+use crate::identity::{DeviceIdentity, PAIRING_TIMEOUT, PairingManager};
 use crate::paths;
 use crate::platform::{
     self, DeviceInfo, LeaseControl, LeaseHandle, PendingTransfers, ReceiverHandle, new_pending,
@@ -90,8 +90,14 @@ pub enum Message {
     PickFolder,
     /// Raw paths chosen in a file dialog. The folder walk runs off the UI
     /// thread before the selection is accepted.
-    FilesPicked(Option<Vec<PathBuf>>),
-    SelectionCollected(Result<Selection, String>),
+    FilesPicked {
+        request_id: u64,
+        paths: Option<Vec<PathBuf>>,
+    },
+    SelectionCollected {
+        request_id: u64,
+        result: Result<Selection, String>,
+    },
     SendClicked,
     CancelSend,
     SendFinished {
@@ -201,6 +207,9 @@ struct App {
     selected: Option<String>,
     selection: Option<Selection>,
     picking_selection: bool,
+    /// Identifies the picker that produced a pending selection result. A slow
+    /// folder walk from an older dialog must not overwrite a newer choice.
+    selection_request_id: u64,
     log: Vec<String>,
     /// The active send, if any.
     active_send: Option<ActiveSend>,
@@ -253,6 +262,18 @@ impl App {
             Ok(Some(warning)) => self.log(warning),
             Ok(None) => {}
             Err(error) => self.log(format!("Couldn't save settings: {error:#}")),
+        }
+    }
+
+    /// Persist preferences that do not touch the encryption secret. Theme and
+    /// save-folder changes must not hit the system keyring (which can prompt or
+    /// block) just because the same file also stores the passphrase.
+    fn persist_preferences(&mut self) {
+        if self.demo {
+            return;
+        }
+        if let Err(error) = self.settings.save_preferences() {
+            self.log(format!("Couldn't save settings: {error:#}"));
         }
     }
 }
@@ -443,6 +464,7 @@ pub fn run() -> iced::Result {
                     folders: 0,
                 }),
                 picking_selection: false,
+                selection_request_id: 0,
                 log: start.log,
                 active_send: None,
                 next_send_id: 1,
@@ -565,6 +587,8 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
                 return Task::none();
             }
             app.picking_selection = true;
+            app.selection_request_id += 1;
+            let request_id = app.selection_request_id;
             Task::perform(
                 async {
                     rfd::AsyncFileDialog::new()
@@ -578,7 +602,7 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
                                 .collect()
                         })
                 },
-                Message::FilesPicked,
+                move |paths| Message::FilesPicked { request_id, paths },
             )
         }
         Message::PickFolder => {
@@ -586,6 +610,8 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
                 return Task::none();
             }
             app.picking_selection = true;
+            app.selection_request_id += 1;
+            let request_id = app.selection_request_id;
             Task::perform(
                 async {
                     rfd::AsyncFileDialog::new()
@@ -594,10 +620,13 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
                         .await
                         .map(|handle| vec![handle.path().to_path_buf()])
                 },
-                Message::FilesPicked,
+                move |paths| Message::FilesPicked { request_id, paths },
             )
         }
-        Message::FilesPicked(paths) => {
+        Message::FilesPicked { request_id, paths } => {
+            if request_id != app.selection_request_id {
+                return Task::none();
+            }
             app.picking_selection = false;
             if app.is_sending() {
                 app.log("ignored a selection that finished during a send");
@@ -614,10 +643,13 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
                         .map_err(|error| format!("selection task failed: {error}"))?
                         .map_err(|error| format!("{error:#}"))
                 },
-                Message::SelectionCollected,
+                move |result| Message::SelectionCollected { request_id, result },
             )
         }
-        Message::SelectionCollected(result) => {
+        Message::SelectionCollected { request_id, result } => {
+            if request_id != app.selection_request_id {
+                return Task::none();
+            }
             match result {
                 Ok(selection) => {
                     for note in &selection.notes {
@@ -769,7 +801,7 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
                 ThemeKind::Dark => "Dark",
                 ThemeKind::Light => "Light",
             };
-            app.persist_settings();
+            app.persist_preferences();
             app.log(format!("{label} theme enabled"));
             Task::none()
         }
@@ -836,7 +868,7 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             };
             if app
                 .pairing_started
-                .is_some_and(|started| started.elapsed() < std::time::Duration::from_secs(180))
+                .is_some_and(|started| started.elapsed() < PAIRING_TIMEOUT)
                 && app.pairing_busy
             {
                 app.log("a pairing request is already waiting for the other device");
@@ -956,7 +988,7 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             if let Some(folder) = folder {
                 app.save_dir.set(folder.clone());
                 app.settings.save_dir = Some(folder.clone());
-                app.persist_settings();
+                app.persist_preferences();
                 app.last_saved = None;
                 app.log(format!("Incoming files now save to {}", folder.display()));
             }
@@ -1052,6 +1084,10 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::PollTray => {
+            // The tray tick is the UI's only periodic clock; use it to stop
+            // showing a pairing request the protocol has already abandoned.
+            expire_pairing(app);
+            crate::tray::set_status(&tray_status_text(&app.receiver_state, &app.lease));
             let tasks: Vec<Task<Message>> = crate::tray::poll()
                 .into_iter()
                 .map(|action| match action {
@@ -1287,6 +1323,49 @@ fn handle_event(app: &mut App, event: Event) -> Task<Message> {
         }
     }
     Task::none()
+}
+
+/// Stop showing a pairing request that the protocol has already abandoned.
+/// `PairingManager` prunes its own pending state on the next interaction; the
+/// UI has no such trigger, so the periodic tray tick also expires the visible
+/// request and cancels the manager entry so a late response cannot revive it.
+fn expire_pairing(app: &mut App) {
+    if !app.pairing_busy {
+        return;
+    }
+    let Some(started) = app.pairing_started else {
+        return;
+    };
+    if started.elapsed() < PAIRING_TIMEOUT {
+        return;
+    }
+    if let Some(address) = app.pairing_target.take()
+        && let Some(pairing) = &app.pairing
+    {
+        pairing.cancel(&address);
+    }
+    app.pairing_busy = false;
+    app.pairing_started = None;
+    let message = "Pairing request expired; the other device did not answer.".to_string();
+    app.pairing_error = Some(message.clone());
+    app.log(message);
+}
+
+/// Short status shown in the tray tooltip. The lease (receive window) is the
+/// most time-sensitive state, so it wins over the generic receiver status.
+fn tray_status_text(receiver: &ReceiverStatus, lease: &LeaseStatus) -> String {
+    match lease {
+        LeaseStatus::Arming { .. } => "Receive window opening…".into(),
+        LeaseStatus::Armed { .. } => "Receive window open — send files from your phone".into(),
+        LeaseStatus::Stopping { .. } | LeaseStatus::Restoring { .. } => {
+            "Restoring Bluetooth receiver…".into()
+        }
+        LeaseStatus::Idle | LeaseStatus::Error(_) => match receiver {
+            ReceiverStatus::Active => "Bluetooth file transfer · receiver ready".into(),
+            ReceiverStatus::Starting => "Bluetooth file transfer · starting…".into(),
+            ReceiverStatus::Off(reason) => format!("Receiver off — {reason}"),
+        },
+    }
 }
 
 fn show_window() -> Task<Message> {
@@ -3716,6 +3795,7 @@ mod tests {
                 folders: 0,
             }),
             picking_selection: false,
+            selection_request_id: 0,
             log: Vec::new(),
             active_send: None,
             next_send_id: 1,
@@ -3970,9 +4050,139 @@ mod tests {
         let mut app = app();
         let previous = app.selection.clone();
         app.picking_selection = true;
-        let _ = update(&mut app, Message::FilesPicked(None));
+        app.selection_request_id = 1;
+        let _ = update(
+            &mut app,
+            Message::FilesPicked {
+                request_id: 1,
+                paths: None,
+            },
+        );
         assert_eq!(app.selection, previous);
         assert!(!app.picking_selection);
+    }
+
+    #[test]
+    fn stale_selection_result_is_ignored() {
+        let mut app = app();
+        let previous = app.selection.clone();
+        app.picking_selection = true;
+        app.selection_request_id = 2;
+
+        // An older dialog result must not clear the newer picker or replace
+        // the selection chosen by the newer one.
+        let _ = update(
+            &mut app,
+            Message::FilesPicked {
+                request_id: 1,
+                paths: None,
+            },
+        );
+        assert!(app.picking_selection);
+        assert_eq!(app.selection, previous);
+
+        let stale = Selection {
+            files: vec![PathBuf::from("/tmp/stale")],
+            total_bytes: 5,
+            notes: Vec::new(),
+            folders: 0,
+        };
+        let _ = update(
+            &mut app,
+            Message::SelectionCollected {
+                request_id: 1,
+                result: Ok(stale),
+            },
+        );
+        assert_eq!(app.selection, previous);
+
+        let current = Selection {
+            files: vec![PathBuf::from("/tmp/current")],
+            total_bytes: 7,
+            notes: Vec::new(),
+            folders: 0,
+        };
+        let _ = update(
+            &mut app,
+            Message::SelectionCollected {
+                request_id: 2,
+                result: Ok(current),
+            },
+        );
+        assert_eq!(
+            app.selection.as_ref().unwrap().files,
+            vec![PathBuf::from("/tmp/current")]
+        );
+    }
+
+    #[test]
+    fn tray_status_reflects_the_receive_window_and_receiver() {
+        assert_eq!(
+            tray_status_text(
+                &ReceiverStatus::Off("no Bluetooth adapter".into()),
+                &LeaseStatus::Idle
+            ),
+            "Receiver off — no Bluetooth adapter"
+        );
+        assert!(
+            tray_status_text(
+                &ReceiverStatus::Active,
+                &LeaseStatus::Arming {
+                    deadline: Instant::now()
+                }
+            )
+            .contains("opening")
+        );
+        assert!(
+            tray_status_text(
+                &ReceiverStatus::Active,
+                &LeaseStatus::Armed {
+                    expires_at: Instant::now()
+                }
+            )
+            .contains("window open")
+        );
+        assert!(
+            tray_status_text(
+                &ReceiverStatus::Active,
+                &LeaseStatus::Restoring {
+                    retry_at: Instant::now()
+                }
+            )
+            .contains("Restoring")
+        );
+        assert_eq!(
+            tray_status_text(&ReceiverStatus::Active, &LeaseStatus::Idle),
+            "Bluetooth file transfer · receiver ready"
+        );
+    }
+
+    #[test]
+    fn an_expired_pairing_request_clears_the_ui() {
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("kalo-app-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let identity = DeviceIdentity::load_from(&dir.join("identity.json")).unwrap();
+        app.pairing = Some(PairingManager::new(
+            identity,
+            app.trust.clone(),
+            app.tx.clone(),
+        ));
+        app.pairing_busy = true;
+        app.pairing_target = Some("AA:BB".into());
+        app.pairing_started = Some(Instant::now() - PAIRING_TIMEOUT - Duration::from_secs(1));
+
+        let _ = update(&mut app, Message::PollTray);
+
+        assert!(!app.pairing_busy);
+        assert!(app.pairing_target.is_none());
+        assert!(app.pairing_started.is_none());
+        assert!(
+            app.pairing_error
+                .as_deref()
+                .is_some_and(|error| error.contains("expired"))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -4062,14 +4272,18 @@ mod tests {
         assert_eq!(result.message, "Sent file to phone.");
         assert!(app.log.iter().any(|line| line == "Sent file to phone."));
 
+        let request_id = app.selection_request_id;
         let _ = update(
             &mut app,
-            Message::SelectionCollected(Ok(Selection {
-                files: vec![PathBuf::from("/tmp/next")],
-                total_bytes: 4,
-                notes: Vec::new(),
-                folders: 0,
-            })),
+            Message::SelectionCollected {
+                request_id,
+                result: Ok(Selection {
+                    files: vec![PathBuf::from("/tmp/next")],
+                    total_bytes: 4,
+                    notes: Vec::new(),
+                    folders: 0,
+                }),
+            },
         );
         assert!(app.send_result.is_none());
 

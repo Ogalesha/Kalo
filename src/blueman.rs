@@ -24,6 +24,10 @@ const GSETTINGS_SCHEMA: &str = "org.blueman.general";
 const GSETTINGS_KEY: &str = "plugin-list";
 const POLL: Duration = Duration::from_millis(100);
 const LIST_POLL: Duration = Duration::from_millis(250);
+/// `gsettings` talks to D-Bus; a stuck bus must not hang the receive-window
+/// supervisor. The work runs on a blocking thread so the async runtime stays
+/// responsive even when the command itself is slow to return.
+const GSETTINGS_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[proxy(
     default_service = "org.blueman.Applet",
@@ -102,17 +106,34 @@ pub async fn wait_for_transfer_service(
     }
 }
 
+/// Run `gsettings` off the async runtime with a bounded deadline.
+async fn run_gsettings(args: Vec<String>) -> Result<std::process::Output> {
+    let joined = args.join(" ");
+    let output = tokio::time::timeout(
+        GSETTINGS_TIMEOUT,
+        tokio::task::spawn_blocking(move || Command::new("gsettings").args(args).output()),
+    )
+    .await
+    .map_err(|_| {
+        anyhow::anyhow!("`gsettings {joined}` did not respond within {GSETTINGS_TIMEOUT:?}")
+    })?
+    .context("run `gsettings` (is GLib installed?)")??;
+    Ok(output)
+}
+
 /// Exact GSettings value of `org.blueman.general plugin-list`.
 ///
 /// `SetPluginConfig` appends an explicit entry to this list. Capturing the raw
 /// GVariant text before the handoff lets us restore the user's original list.
 /// An empty list is not a disable request: it means "no overrides", so the
 /// plugin keeps following Blueman's auto-loading default.
-pub fn plugin_list_snapshot() -> Result<String> {
-    let output = Command::new("gsettings")
-        .args(["get", GSETTINGS_SCHEMA, GSETTINGS_KEY])
-        .output()
-        .context("run `gsettings get` (is GLib installed?)")?;
+pub async fn plugin_list_snapshot() -> Result<String> {
+    let output = run_gsettings(vec![
+        "get".into(),
+        GSETTINGS_SCHEMA.into(),
+        GSETTINGS_KEY.into(),
+    ])
+    .await?;
     if !output.status.success() {
         bail!(
             "`gsettings get` failed: {}",
@@ -128,11 +149,14 @@ pub fn plugin_list_snapshot() -> Result<String> {
 }
 
 /// Restore the exact GVariant text captured by [`plugin_list_snapshot`].
-pub fn restore_plugin_list(raw: &str) -> Result<()> {
-    let output = Command::new("gsettings")
-        .args(["set", GSETTINGS_SCHEMA, GSETTINGS_KEY, raw])
-        .output()
-        .context("run `gsettings set`")?;
+pub async fn restore_plugin_list(raw: &str) -> Result<()> {
+    let output = run_gsettings(vec![
+        "set".into(),
+        GSETTINGS_SCHEMA.into(),
+        GSETTINGS_KEY.into(),
+        raw.into(),
+    ])
+    .await?;
     if !output.status.success() {
         bail!(
             "`gsettings set` failed: {}",
@@ -142,16 +166,50 @@ pub fn restore_plugin_list(raw: &str) -> Result<()> {
     Ok(())
 }
 
+/// Split a GVariant string list into its individual entries. Matching whole
+/// quoted entries avoids treating a plugin such as `TransferServiceBackup` as
+/// the transfer service.
+fn plugin_entries(raw: &str) -> Vec<String> {
+    let mut entries = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in raw.chars() {
+        match quote {
+            Some(q) => {
+                if escaped {
+                    current.push(ch);
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == q {
+                    entries.push(std::mem::take(&mut current));
+                    quote = None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            None if ch == '\'' || ch == '"' => quote = Some(ch),
+            None => {}
+        }
+    }
+    entries
+}
+
 /// True when a captured plugin list explicitly disables `TransferService`.
 /// Such a list must not be "restored" by enabling the plugin.
 pub fn list_disables_transfer(raw: &str) -> bool {
-    raw.contains(&format!("!{TRANSFER_PLUGIN}"))
+    let disabled = format!("!{TRANSFER_PLUGIN}");
+    plugin_entries(raw).iter().any(|entry| entry == &disabled)
 }
 
 /// True when a captured plugin list contains `TransferService` without an
 /// explicit disable entry.
 pub fn list_enables_transfer(raw: &str) -> bool {
-    raw.contains(TRANSFER_PLUGIN) && !list_disables_transfer(raw)
+    let enabled = plugin_entries(raw)
+        .iter()
+        .any(|entry| entry == TRANSFER_PLUGIN);
+    enabled && !list_disables_transfer(raw)
 }
 
 /// Wait until the persisted list shows the transfer plugin as enabled.
@@ -160,7 +218,7 @@ pub fn list_enables_transfer(raw: &str) -> bool {
 pub async fn wait_for_transfer_list_enabled(timeout: Duration) -> Result<()> {
     let deadline = Instant::now() + timeout;
     loop {
-        let raw = plugin_list_snapshot()?;
+        let raw = plugin_list_snapshot().await?;
         if list_enables_transfer(&raw) {
             return Ok(());
         }
@@ -177,7 +235,7 @@ pub async fn wait_for_transfer_list_enabled(timeout: Duration) -> Result<()> {
 pub async fn wait_for_transfer_list_disabled(timeout: Duration) -> Result<()> {
     let deadline = Instant::now() + timeout;
     loop {
-        let raw = plugin_list_snapshot()?;
+        let raw = plugin_list_snapshot().await?;
         if list_disables_transfer(&raw) {
             return Ok(());
         }
@@ -206,6 +264,27 @@ mod tests {
         assert!(!list_enables_transfer("@as []"));
         assert!(!list_enables_transfer(
             r#"['TransferService', '!TransferService']"#
+        ));
+    }
+
+    #[test]
+    fn similar_plugin_names_are_not_the_transfer_service() {
+        assert!(!list_enables_transfer(r#"['TransferServiceBackup']"#));
+        assert!(!list_disables_transfer(r#"['!TransferServiceBackup']"#));
+        assert!(!list_enables_transfer(r#"['NotTransferService']"#));
+        assert!(list_enables_transfer(
+            r#"['TransferServiceBackup', 'TransferService']"#
+        ));
+        assert!(list_disables_transfer(
+            r#"['TransferService', '!TransferService']"#
+        ));
+    }
+
+    #[test]
+    fn double_quoted_and_spaced_entries_are_parsed() {
+        assert!(list_enables_transfer(r#"["TransferService"]"#));
+        assert!(list_disables_transfer(
+            r#"[ 'TransferService' , '!TransferService' ]"#
         ));
     }
 }

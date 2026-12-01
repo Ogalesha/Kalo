@@ -82,6 +82,10 @@ pub struct PendingTransfer {
     /// The staging destination this entry authorized (obexd writes here).
     pub dest: PathBuf,
     pub staging_dir: PathBuf,
+    /// Save folder captured when the transfer was authorized. Finalization
+    /// uses this snapshot so changing the preference cannot move an in-flight
+    /// file to a different folder halfway through.
+    pub save_root: PathBuf,
     pub started: Instant,
     /// First transient poll failure for this entry, if any.
     pub last_error_at: Option<Instant>,
@@ -329,6 +333,7 @@ impl AgentService {
                 path: transfer.to_string(),
                 dest: dest.clone(),
                 staging_dir,
+                save_root: self.save_dir.get(),
                 started: Instant::now(),
                 last_error_at: None,
                 last_progress_at: Instant::now(),
@@ -1071,7 +1076,6 @@ fn incoming_stall_reason(
 pub async fn poll_pending(
     conn: &Connection,
     pending: &PendingTransfers,
-    save_dir: &SaveDir,
     events: &EventSink,
     encryption: &Encryption,
     pairing: Option<&crate::identity::PairingManager>,
@@ -1080,9 +1084,8 @@ pub async fn poll_pending(
     if list.is_empty() {
         return;
     }
-    // Snapshot once per poll: a preference change takes effect on the next
-    // poll rather than splitting one completion across two folders.
-    let downloads = save_dir.get();
+    // Each entry finalizes into the save folder captured when it was
+    // authorized, so a preference change applies to the next transfer.
     // Entries are finished by `id`, never by object path (obexd reuses paths).
     let mut finished: Vec<String> = Vec::new();
 
@@ -1100,7 +1103,7 @@ pub async fn poll_pending(
         {
             recover_failed_transfer(
                 p,
-                &downloads,
+                &p.save_root,
                 events,
                 &format!("not enough free disk space for the incoming file: {error:#}"),
                 encryption,
@@ -1124,7 +1127,7 @@ pub async fn poll_pending(
                     }
                     handle_object_gone(
                         p,
-                        &downloads,
+                        &p.save_root,
                         events,
                         format!("transfer object unavailable: {e}"),
                         encryption,
@@ -1146,7 +1149,7 @@ pub async fn poll_pending(
                 }
                 handle_object_gone(
                     p,
-                    &downloads,
+                    &p.save_root,
                     events,
                     format!("transfer object unavailable: {e}"),
                     encryption,
@@ -1174,7 +1177,7 @@ pub async fn poll_pending(
                 }
                 handle_object_gone(
                     p,
-                    &downloads,
+                    &p.save_root,
                     events,
                     format!("transfer object disappeared before completion: {e}"),
                     encryption,
@@ -1192,7 +1195,8 @@ pub async fn poll_pending(
                     finished.push(p.id.clone());
                     continue; // keep the staging dir: it may hold the old file
                 }
-                if let Err(e) = finalize_transfer(p, &downloads, events, false, encryption, pairing)
+                if let Err(e) =
+                    finalize_transfer(p, &p.save_root, events, false, encryption, pairing)
                 {
                     // Keep the staged source: a failed move must not destroy
                     // the only copy of the received file.
@@ -1213,7 +1217,7 @@ pub async fn poll_pending(
                 }
                 recover_failed_transfer(
                     p,
-                    &downloads,
+                    &p.save_root,
                     events,
                     "transfer reported error",
                     encryption,
@@ -1229,7 +1233,7 @@ pub async fn poll_pending(
                 }
                 recover_failed_transfer(
                     p,
-                    &downloads,
+                    &p.save_root,
                     events,
                     "transfer was canceled",
                     encryption,
@@ -1243,7 +1247,7 @@ pub async fn poll_pending(
                 let idle =
                     record_progress(pending, &p.id, transferred.unwrap_or(p.last_transferred));
                 if let Some(reason) = incoming_stall_reason(&status, status_since, idle) {
-                    handle_object_gone(p, &downloads, events, reason, encryption, pairing);
+                    handle_object_gone(p, &p.save_root, events, reason, encryption, pairing);
                     finished.push(p.id.clone());
                     continue;
                 }
@@ -1799,11 +1803,19 @@ pub(crate) async fn release_registration(
     registration: &Registration,
     handle: &ReceiverHandle,
     reason: &str,
+    events: &EventSink,
 ) {
     if let Ok(manager) = AgentManagerProxy::new(conn).await
         && let Ok(path) = opath(&registration.path)
+        && let Err(error) = manager.unregister_agent(path).await
     {
-        let _ = manager.unregister_agent(path).await;
+        // Blueman can only reclaim the slot once obexd has really dropped this
+        // agent. A failed unregister is rare, but it must not be silent: the
+        // restore below would otherwise report success while Blueman stays
+        // agentless.
+        events.send(Event::Log(format!(
+            "could not unregister Kalo's OBEX agent ({error}); Blueman may need a retry"
+        )));
     }
     let _ = conn
         .object_server()
@@ -1928,19 +1940,30 @@ pub async fn run_receiver(
     lease: LeaseControl,
 ) -> ! {
     // A previous Kalo may have died while Blueman was paused. Restore it
-    // before this receiver tries to claim the slot.
-    match crate::lease::recover_stale_marker(&events).await {
-        Ok(true) => {
-            // Let Blueman's freshly loaded plugin register its OBEX agent
-            // before Kalo's first registration attempt.
-            tokio::time::sleep(RESTORE_GRACE).await;
+    // before this receiver tries to claim the slot. A transient bus or
+    // gsettings failure is retried; only the final failure is reported.
+    let mut recovered = false;
+    for attempt in 0..3 {
+        match crate::lease::recover_stale_marker(&events).await {
+            Ok(found) => {
+                recovered = found;
+                break;
+            }
+            Err(_) if attempt < 2 => {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            Err(error) => {
+                events.send(Event::Log(format!(
+                    "could not recover an interrupted receive window: {error:#}; \
+                     Blueman may stay paused until the next receive window or restart"
+                )));
+            }
         }
-        Ok(false) => {}
-        Err(error) => {
-            events.send(Event::Log(format!(
-                "could not recover an interrupted receive window: {error:#}"
-            )));
-        }
+    }
+    if recovered {
+        // Let Blueman's freshly loaded plugin register its OBEX agent
+        // before Kalo's first registration attempt.
+        tokio::time::sleep(RESTORE_GRACE).await;
     }
 
     let mut lease = lease;
@@ -1995,6 +2018,8 @@ async fn receiver_session(
     };
 
     let mut last_registration_error: Option<String> = None;
+    // Restore retries run every few seconds; log only when the cause changes.
+    let mut last_restore_error: Option<String> = None;
     let mut current = match register_receiver(
         conn,
         handle.clone(),
@@ -2072,7 +2097,7 @@ async fn receiver_session(
                 }
             }
             _ = poll.tick(), if exported => {
-                poll_pending(conn, pending, save_dir, events, encryption, pairing).await;
+                poll_pending(conn, pending, events, encryption, pairing).await;
                 if conn.is_closed() {
                     bail!("session bus connection closed");
                 }
@@ -2161,12 +2186,19 @@ async fn receiver_session(
                     )
                     .await
                     {
-                        Ok(()) => retry.reset_after(RESTORE_GRACE),
+                        Ok(()) => {
+                            retry.reset_after(RESTORE_GRACE);
+                            last_restore_error = None;
+                        }
                         Err(restore_error) => {
-                            events.send(Event::Log(format!(
+                            let message = format!(
                                 "could not restore Blueman after the failed receive window: \
                                  {restore_error:#}; retrying"
-                            )));
+                            );
+                            if last_restore_error.as_deref() != Some(message.as_str()) {
+                                events.send(Event::Log(message.clone()));
+                                last_restore_error = Some(message);
+                            }
                         }
                     }
                 }
@@ -2185,13 +2217,16 @@ async fn receiver_session(
                 {
                     Ok(()) => {
                         exported = false;
+                        last_restore_error = None;
                         // Let Blueman reclaim its agent before Kalo retries.
                         retry.reset_after(RESTORE_GRACE);
                     }
                     Err(error) => {
-                        events.send(Event::Log(format!(
-                            "could not restore Blueman: {error:#}; retrying"
-                        )));
+                        let message = format!("could not restore Blueman: {error:#}; retrying");
+                        if last_restore_error.as_deref() != Some(message.as_str()) {
+                            events.send(Event::Log(message.clone()));
+                            last_restore_error = Some(message);
+                        }
                     }
                 }
             }
@@ -2319,6 +2354,7 @@ mod tests {
 
     fn pending_transfer(dest: PathBuf, size: Option<u64>) -> PendingTransfer {
         let staging_dir = dest.parent().unwrap().to_path_buf();
+        let save_root = staging_dir.parent().unwrap_or(&staging_dir).to_path_buf();
         PendingTransfer {
             id: "id-1".into(),
             name: "photo.jpg".into(),
@@ -2328,6 +2364,7 @@ mod tests {
             path: "/org/bluez/obex/session/transfer1".into(),
             dest,
             staging_dir,
+            save_root,
             started: Instant::now(),
             last_error_at: None,
             last_progress_at: Instant::now(),
