@@ -116,10 +116,20 @@ pub async fn send(
             ));
             bail!("send canceled");
         }
-        Preflight::TimedOut => bail!(
-            "CreateSession did not answer within {}s; is the device paired and in range?",
-            PREFLIGHT_TIMEOUT.as_secs()
-        ),
+        Preflight::TimedOut => {
+            // The bus call was already sent. Give it a short grace so a
+            // session created just after the deadline is removed instead of
+            // leaking in obexd.
+            if let Ok(Ok(session)) =
+                tokio::time::timeout(CANCEL_CLEANUP_TIMEOUT, create.as_mut()).await
+            {
+                let _ = client.remove_session(session).await;
+            }
+            bail!(
+                "CreateSession did not answer within {}s; is the device paired and in range?",
+                PREFLIGHT_TIMEOUT.as_secs()
+            )
+        }
     };
 
     // From here on the session must always be torn down, including on
@@ -170,10 +180,21 @@ async fn push_to_session(
                 ));
                 bail!("send canceled");
             }
-            Preflight::TimedOut => bail!(
-                "SendFile did not answer within {}s; is the device paired and in range?",
-                PREFLIGHT_TIMEOUT.as_secs()
-            ),
+            Preflight::TimedOut => {
+                // Same rationale as the session timeout: a transfer object
+                // created just after the deadline must not keep sending.
+                if let Ok(Ok((transfer, _))) =
+                    tokio::time::timeout(CANCEL_CLEANUP_TIMEOUT, send_file.as_mut()).await
+                    && let Ok(builder) = TransferProxy::builder(conn).path(transfer.as_str())
+                    && let Ok(proxy) = builder.build().await
+                {
+                    let _ = tokio::time::timeout(CANCEL_TIMEOUT, proxy.cancel()).await;
+                }
+                bail!(
+                    "SendFile did not answer within {}s; is the device paired and in range?",
+                    PREFLIGHT_TIMEOUT.as_secs()
+                )
+            }
         };
     // `Size` is optional in the BlueZ API (absent when unknown). Fall back to
     // the local file size so the UI can still render a meaningful fraction.
