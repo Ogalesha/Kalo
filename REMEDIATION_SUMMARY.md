@@ -18,7 +18,7 @@ maps every confirmed finding to its fix, test, and validation evidence.
 | Fixed in the audit commit `beb1bb7` | 18 |
 | Unresolved confirmed code findings | 0 |
 | High / Medium / Low / Informational | 2 / 7 / 8 / 1 |
-| New or strengthened regression tests | 15+ (audit suite: 143; current suite: 176) |
+| New or strengthened regression tests | 15+ (audit suite: 143; current suite: 182) |
 | Dependencies updated | 0 |
 | Known `cargo audit` vulnerabilities | 0 |
 | Remaining `cargo audit` warnings | 6 |
@@ -122,8 +122,10 @@ untouched by the audit.
 - `agent::tests::waiting_authorizations_count_toward_the_incoming_limit`
 - `crypto::tests::peer_containers_can_skip_failed_send_steps`
 - `crypto::tests::peer_container_at_the_maximum_skip_reports_a_committable_next_step`
+- `crypto::tests::peer_containers_reject_a_small_order_pinned_identity`
 - `identity::tests::a_second_request_cannot_replace_an_in_flight_handshake`
 - `identity::tests::pending_pairing_requests_are_bounded`
+- `identity::tests::pairing_verification_rejects_weak_keys_and_malleable_signatures`
 - `sanitize::tests::reserved_name_prefix_cannot_exceed_the_length_cap`
 - `sanitize::tests::filename_strips_bidi_and_invisible_formatting`
 - `sanitize::tests::move_file_tightens_permissions_before_linking`
@@ -134,7 +136,7 @@ untouched by the audit.
 - `trust::tests::incoming_ratchet_accepts_forward_skips_and_rejects_rewinds`
 - `trust::tests::concurrent_trust_writes_do_not_lose_entries`
 
-Full suite result: **143 passed, 0 failed**.
+Full suite result: **182 passed, 0 failed**.
 
 ## 5. Commands and results
 

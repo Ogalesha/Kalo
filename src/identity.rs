@@ -1009,6 +1009,54 @@ mod tests {
         assert_ne!(a.send_chain, a.recv_chain);
     }
 
+    /// Add the Ed25519 group order to the signature scalar. The result is
+    /// congruent modulo L, so a verifier without the canonical-`S` check
+    /// would still accept it.
+    fn make_scalar_noncanonical(signature: &mut [u8; 64]) {
+        const L: [u8; 32] = [
+            0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9,
+            0xde, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x10,
+        ];
+        let mut carry = 0u16;
+        for (byte, add) in signature[32..].iter_mut().zip(L) {
+            let sum = u16::from(*byte) + u16::from(add) + carry;
+            *byte = sum as u8;
+            carry = sum >> 8;
+        }
+        assert_eq!(carry, 0, "a valid S plus L fits in 32 bytes");
+    }
+
+    #[test]
+    fn pairing_verification_rejects_weak_keys_and_malleable_signatures() {
+        let alice = identity("Alice");
+        let message = b"KaloPair signature v1 test";
+        let valid = alice.sign(message);
+        DeviceIdentity::verify(&alice.public(), message, &valid).unwrap();
+
+        // The Edwards identity is a small-order point. With R = B and S = 1
+        // the challenge term is multiplied by the identity, so a verifier
+        // that skips the strict checks accepts this for any message.
+        let mut weak_key = [0u8; 32];
+        weak_key[0] = 1;
+        let mut forgery = [0u8; 64];
+        forgery[0] = 0x58;
+        forgery[1..32].fill(0x66);
+        forgery[32] = 1;
+        assert!(
+            DeviceIdentity::verify(&weak_key, message, &forgery).is_err(),
+            "a small-order identity key must be rejected"
+        );
+
+        // S + L is congruent modulo L but is not a canonical scalar.
+        let mut malleable = valid;
+        make_scalar_noncanonical(&mut malleable);
+        assert!(
+            DeviceIdentity::verify(&alice.public(), message, &malleable).is_err(),
+            "a non-canonical S must be rejected"
+        );
+    }
+
     #[test]
     fn the_wrong_passphrase_never_derives_a_shared_key() {
         let alice = identity("Alice");

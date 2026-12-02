@@ -1842,6 +1842,43 @@ mod tests {
     }
 
     #[test]
+    fn peer_containers_reject_a_small_order_pinned_identity() {
+        let dir = temp_dir();
+        let signing = peer_signing();
+        let chain = [13u8; 32];
+        let input = dir.join("input.bin");
+        std::fs::write(&input, b"payload").unwrap();
+        let container = dir.join("weak.kalo");
+        PeerEncryptor::new(chain, 0, signing.clone())
+            .encrypt_file(&input, &container, "payload.txt")
+            .unwrap();
+
+        // The Edwards identity is a valid curve point but a small-order key.
+        // Re-point the header at it and replace the signature with the
+        // universal forgery (R = B, S = 1) that a non-strict verifier accepts
+        // for any message.
+        let mut weak_key = [0u8; 32];
+        weak_key[0] = 1;
+        let mut bytes = std::fs::read(&container).unwrap();
+        bytes[24..32].copy_from_slice(&key_id(&weak_key));
+        bytes[PEER_PREFIX] = 0x58;
+        bytes[PEER_PREFIX + 1..PEER_PREFIX + 32].fill(0x66);
+        bytes[PEER_PREFIX + 32..].fill(0);
+        bytes[PEER_PREFIX + 32] = 1;
+        std::fs::write(&container, &bytes).unwrap();
+
+        let decryptor = PeerDecryptor::new(chain, 0, weak_key).unwrap();
+        let error = decryptor
+            .decrypt_to_gated(&container, &dir.join("out"), |_| Ok(()))
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("signature is invalid"),
+            "{error:#}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn peer_containers_reject_replays_and_far_future_steps() {
         let dir = temp_dir();
         let signing = peer_signing();

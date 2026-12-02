@@ -414,7 +414,7 @@ Windows GNU cross toolchain from LLVM-MinGW.
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets -- -D warnings` | clean |
-| `cargo test --all-targets` | 143 passed, 0 failed |
+| `cargo test --all-targets` | 182 passed, 0 failed |
 | `cargo build --release --locked` | success |
 | Windows GNU cross Clippy (all targets, `-D warnings`) | clean |
 | `cargo-audit audit` | 0 vulnerabilities, 6 warnings, exit 0 |
@@ -445,6 +445,26 @@ advisory recommends `lru >= 0.18.2`, but `cryoglyph 0.1.0` pins the 0.16
 major line and no newer `cryoglyph` release exists. A forced major-version
 override would be an unsupported dependency change, so it was not applied.
 Kalo does not call `lru` directly; the exposed path is iced's internal cache.
+
+### Ed25519 verification
+
+The November 2026 advisories for Ed25519 implementations
+(`RUSTSEC-2026-0615` sequoia-openpgp, `RUSTSEC-2026-0602` dryoc,
+`RUSTSEC-2026-0510` vodozemac, `RUSTSEC-2026-0240` dcrypt-sign) describe
+verifiers that accept the identity or other small-order public keys, or
+non-canonical `S` scalars. They are implementation bugs, not a weakness of
+Ed25519 itself.
+
+Kalo pins `ed25519-dalek 2.2.0`, and both verification paths
+(`DeviceIdentity::verify` in `src/identity.rs` and `PeerDecryptor` in
+`src/crypto.rs`) call `verify_strict`. That API rejects small-order keys,
+small-order `R` values, and `S >= L`. Two regression tests pin the behavior:
+`identity::tests::pairing_verification_rejects_weak_keys_and_malleable_signatures`
+and `crypto::tests::peer_containers_reject_a_small_order_pinned_identity`.
+
+The only advisory that applies to the Ed25519 dependency chain is
+`RUSTSEC-2026-0620` (curve25519-dalek AVX-512 backend), scoped in
+`.cargo/audit.toml` to nightly builds; Kalo builds with stable Rust everywhere.
 
 ## 6. Residual risks
 
