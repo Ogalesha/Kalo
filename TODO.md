@@ -133,7 +133,10 @@
       pairing request and expire stale prompts, ignore stale file-picker
       results, save preferences without touching the keyring, pin the save
       folder per transfer on Linux and Windows, report real tray status, and
-      clean up OPP objects created after a preflight timeout.
+      clean up OPP objects created after a preflight timeout. A follow-up also
+      preserves unrelated Blueman plugin changes during the restore, releases
+      Windows send sockets after each file, and rejects a new OPP object that
+      starts before the previous one is finished.
 - [x] Add CI for `fmt`, `clippy`, tests, Linux package builds, a Windows
       `clippy`/test job and rolling GitHub downloads for the latest successful
       `.deb`, Arch `kalo-git` package, Windows ZIP and Windows `.exe`. The

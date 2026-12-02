@@ -465,6 +465,24 @@ fn handle_connection(socket: StreamSocket, context: Arc<ConnectionContext>) {
                     }
                 }
 
+                // A Put with a different Name header starts a new object. OPP
+                // continuations do not repeat Name, so accepting it would
+                // append one file's bytes to another. Fail the open transfer
+                // and refuse the rest of the connection.
+                if let Some(open) = incoming.as_ref()
+                    && announced_name_differs(name.as_deref(), &open.name)
+                {
+                    let transfer = incoming.take().expect("incoming exists");
+                    fail_keep(
+                        transfer,
+                        &context.events,
+                        "the sender started another object before finishing the previous one"
+                            .into(),
+                    );
+                    let _ = stream.write_response(&Response::new(ResponseCode::BadRequest));
+                    break;
+                }
+
                 if incoming.is_none() {
                     let safe_name = sanitize::filename(name.as_deref().unwrap_or(""));
                     let control = crate::identity::looks_like_pairing_name(
@@ -633,6 +651,18 @@ fn handle_connection(socket: StreamSocket, context: Arc<ConnectionContext>) {
         );
     }
     done.store(true, Ordering::SeqCst);
+}
+
+/// True when a Put names a different object than the one already open.
+///
+/// Missing, empty and whitespace-only names do not count: some senders repeat
+/// an empty Name header on continuation requests. A genuinely different name
+/// means the peer abandoned the open object and started another one.
+pub(super) fn announced_name_differs(announced: Option<&str>, open_name: &str) -> bool {
+    announced
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .is_some_and(|name| sanitize::filename(name) != open_name)
 }
 
 /// The remote device as far as the receiver can identify it. `stable` means

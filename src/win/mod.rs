@@ -103,4 +103,16 @@ mod tests {
         assert!(parse_mac("not-a-mac").is_err());
         assert!(parse_mac("AA:BB").is_err());
     }
+
+    #[test]
+    fn a_put_with_a_different_name_starts_a_new_object() {
+        use super::receiver::announced_name_differs;
+
+        assert!(announced_name_differs(Some("b.txt"), "a.txt"));
+        assert!(announced_name_differs(Some("A.TXT"), "a.txt"));
+        assert!(!announced_name_differs(Some("a.txt"), "a.txt"));
+        assert!(!announced_name_differs(None, "a.txt"));
+        assert!(!announced_name_differs(Some(""), "a.txt"));
+        assert!(!announced_name_differs(Some("   "), "a.txt"));
+    }
 }
