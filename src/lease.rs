@@ -712,11 +712,13 @@ async fn restore_marker(
 ) -> Result<()> {
     let explicit_disable = blueman::list_disables_transfer(&marker.original_plugin_list);
 
-    // Put the user's persisted list back first. An empty list is the normal
-    // "no overrides" value and relies on Blueman's autoload; it does not
-    // unload a plugin that is already loaded. An explicit `!TransferService`
-    // entry does unload it, which is the state the user asked for.
-    blueman::restore_plugin_list(&marker.original_plugin_list).await?;
+    // Put the user's persisted list back first, preserving any unrelated
+    // plugin change made while the window was open. An empty list is the
+    // normal "no overrides" value and relies on Blueman's autoload; it does
+    // not unload a plugin that is already loaded. An explicit
+    // `!TransferService` entry does unload it, which is the state the user
+    // asked for.
+    blueman::restore_plugin_list_preserving(&marker.original_plugin_list).await?;
 
     if explicit_disable {
         return Ok(());
@@ -758,10 +760,11 @@ async fn restore_marker(
                     )));
                 }
                 blueman::wait_for_transfer_service(conn, true, RESTORE_TIMEOUT).await?;
-                // Put the user's exact list back. An empty list means "no
-                // overrides" and does not unload the plugin that is already
-                // loaded, so this leaves no explicit entry behind.
-                blueman::restore_plugin_list(&marker.original_plugin_list).await?;
+                // Merge the list back: an empty original means "no overrides"
+                // and does not unload the plugin that is already loaded, so no
+                // explicit entry is left behind, while unrelated user changes
+                // made during the window survive.
+                blueman::restore_plugin_list_preserving(&marker.original_plugin_list).await?;
                 // Blueman applies GSettings changes asynchronously. Keep
                 // checking for a whole settle window so a late write cannot
                 // undo the restore after it has already returned.

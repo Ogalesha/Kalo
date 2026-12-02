@@ -166,6 +166,69 @@ pub async fn restore_plugin_list(raw: &str) -> Result<()> {
     Ok(())
 }
 
+/// Restore the pre-handoff list without overwriting unrelated plugin changes
+/// the user made while the receive window was open.
+///
+/// The handoff disables `TransferService` through Blueman, which persists an
+/// extra `!TransferService` entry. Writing the raw snapshot back would also
+/// revert any other plugin the user toggled during the window, so the current
+/// list is read and merged instead.
+pub async fn restore_plugin_list_preserving(raw: &str) -> Result<()> {
+    let current = plugin_list_snapshot().await?;
+    let merged = merge_plugin_list(raw, &current);
+    restore_plugin_list(&merged).await
+}
+
+/// Combine the pre-handoff snapshot with the list Blueman holds now.
+///
+/// When the only difference is the transfer-plugin entry that the handoff
+/// itself added, the original text is written back exactly (an empty list
+/// stays `@as []`). Once the user changed something else, only the handoff's
+/// `!TransferService` entry is undone and the rest is left as it is.
+fn merge_plugin_list(original: &str, current: &str) -> String {
+    let original_entries = plugin_entries(original);
+    let current_entries = plugin_entries(current);
+    let without_transfer = |entries: &[String]| -> Vec<String> {
+        entries
+            .iter()
+            .filter(|entry| !is_transfer_entry(entry))
+            .cloned()
+            .collect()
+    };
+    if without_transfer(&original_entries) == without_transfer(&current_entries) {
+        return original.to_string();
+    }
+
+    let disabled = format!("!{TRANSFER_PLUGIN}");
+    let mut merged = current_entries;
+    if !original_entries.iter().any(|entry| entry == &disabled) {
+        merged.retain(|entry| entry != &disabled);
+        if original_entries
+            .iter()
+            .any(|entry| entry == TRANSFER_PLUGIN)
+            && !merged.iter().any(|entry| entry == TRANSFER_PLUGIN)
+        {
+            merged.push(TRANSFER_PLUGIN.to_string());
+        }
+    }
+    format_plugin_list(&merged)
+}
+
+fn is_transfer_entry(entry: &str) -> bool {
+    entry == TRANSFER_PLUGIN || entry == format!("!{TRANSFER_PLUGIN}")
+}
+
+fn format_plugin_list(entries: &[String]) -> String {
+    if entries.is_empty() {
+        return "@as []".to_string();
+    }
+    let quoted = entries
+        .iter()
+        .map(|entry| format!("'{}'", entry.replace('\\', "\\\\").replace('\'', "\\'")))
+        .collect::<Vec<_>>();
+    format!("[{}]", quoted.join(", "))
+}
+
 /// Split a GVariant string list into its individual entries. Matching whole
 /// quoted entries avoids treating a plugin such as `TransferServiceBackup` as
 /// the transfer service.
@@ -286,5 +349,63 @@ mod tests {
         assert!(list_disables_transfer(
             r#"[ 'TransferService' , '!TransferService' ]"#
         ));
+    }
+
+    #[test]
+    fn a_handoff_only_change_restores_the_exact_original_text() {
+        assert_eq!(merge_plugin_list("@as []", "['TransferService']"), "@as []");
+        assert_eq!(
+            merge_plugin_list("@as []", "['!TransferService']"),
+            "@as []"
+        );
+        assert_eq!(
+            merge_plugin_list(
+                "['TransferService']",
+                "['TransferService', '!TransferService']"
+            ),
+            "['TransferService']"
+        );
+        assert_eq!(
+            merge_plugin_list(r#"["TransferService"]"#, "['!TransferService']"),
+            r#"["TransferService"]"#
+        );
+    }
+
+    #[test]
+    fn unrelated_plugin_changes_survive_the_restore() {
+        assert_eq!(
+            merge_plugin_list("['Foo']", "['!Foo', '!TransferService']"),
+            "['!Foo']"
+        );
+        assert_eq!(
+            merge_plugin_list("['Foo']", "['Foo', 'Bar', '!TransferService']"),
+            "['Foo', 'Bar']"
+        );
+        // The user enabled the transfer plugin while the window was open.
+        assert_eq!(
+            merge_plugin_list("['Foo']", "['!Foo', 'TransferService']"),
+            "['!Foo', 'TransferService']"
+        );
+    }
+
+    #[test]
+    fn an_explicit_transfer_entry_is_put_back_after_a_user_change() {
+        assert_eq!(
+            merge_plugin_list("['Foo', 'TransferService']", "['!Foo']"),
+            "['!Foo', 'TransferService']"
+        );
+        assert_eq!(
+            merge_plugin_list("['!TransferService']", "['!TransferService', '!Foo']"),
+            "['!TransferService', '!Foo']"
+        );
+    }
+
+    #[test]
+    fn merged_entries_are_escaped_and_empty_lists_stay_typeless() {
+        assert_eq!(
+            format_plugin_list(&["a'b".to_string(), "c\\d".to_string()]),
+            r"['a\'b', 'c\\d']"
+        );
+        assert_eq!(format_plugin_list(&[]), "@as []");
     }
 }
