@@ -57,18 +57,26 @@ pub async fn send(
 
     let canceled = Arc::new(AtomicBool::new(false));
     let socket_slot: Arc<Mutex<Option<StreamSocket>>> = Arc::new(Mutex::new(None));
+    // The batch shares one Cancel across every file, so a watcher that only
+    // waits for cancellation would outlive its file: each completed send
+    // would keep its RFCOMM socket and task alive until the whole batch ends.
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     {
         let cancel = cancel.clone();
         let canceled = canceled.clone();
         let socket_slot = socket_slot.clone();
         tokio::spawn(async move {
-            cancel.wait().await;
-            canceled.store(true, Ordering::SeqCst);
-            // Closing from this worker still counts as a WinRT call, so make
-            // sure the thread has a COM apartment before calling it.
-            let _com = ComGuard::new().ok();
-            if let Some(socket) = socket_slot.lock().expect("send socket lock").as_ref() {
-                let _ = socket.Close();
+            tokio::select! {
+                _ = cancel.wait() => {
+                    canceled.store(true, Ordering::SeqCst);
+                    // Closing from this worker still counts as a WinRT call, so
+                    // make sure the thread has a COM apartment before calling it.
+                    let _com = ComGuard::new().ok();
+                    if let Some(socket) = socket_slot.lock().expect("send socket lock").as_ref() {
+                        let _ = socket.Close();
+                    }
+                }
+                _ = stop_rx => {}
             }
         });
     }
@@ -82,9 +90,14 @@ pub async fn send(
         events: events.clone(),
         send_id,
         canceled,
-        socket_slot,
+        socket_slot: socket_slot.clone(),
     };
-    run_blocking(move || worker.run()).await
+    let result = run_blocking(move || worker.run()).await;
+    // Drop this file's socket clone and stop its watcher now that the
+    // transfer is over, whether it succeeded, failed or was canceled.
+    *socket_slot.lock().expect("send socket lock") = None;
+    let _ = stop_tx.send(());
+    result
 }
 
 /// Send a tiny control object from a blocking receiver thread. This mirrors
