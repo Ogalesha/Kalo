@@ -1,6 +1,6 @@
 pkgbase = kalo-git
 	pkgdesc = Bluetooth file transfer over OBEX/OPP
-	pkgver = 0.1.2
+	pkgver = 0.1.3
 	pkgrel = 1
 	url = https://github.com/Ogalesha/Kalo
 	arch = x86_64

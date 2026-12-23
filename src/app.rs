@@ -32,6 +32,43 @@ use crate::trust::{Authorizer, IncomingPolicy, TrustStore, normalize_key};
 /// subscriptions from plain `fn` builders, so the state must be static.
 static EVENT_BUS: OnceLock<EventBus> = OnceLock::new();
 
+/// Compact buttons use a 1 px downward optical nudge because iced centers the
+/// font line box, whose descender space makes small labels sit a pixel high.
+/// The total vertical padding stays 6 px.
+const COMPACT_BUTTON_PADDING: Padding = Padding {
+    top: 4.0,
+    right: 8.0,
+    bottom: 2.0,
+    left: 8.0,
+};
+const COMPACT_BUTTON_TIGHT_PADDING: Padding = Padding {
+    top: 4.0,
+    right: 7.0,
+    bottom: 2.0,
+    left: 7.0,
+};
+
+/// One-pixel optical corrections for fixed square tiles whose glyph bearings
+/// are asymmetric (`?`, `↓`, `✓`). The background keeps the full square size.
+const TILE_NUDGE_UP: Padding = Padding {
+    top: 0.0,
+    right: 0.0,
+    bottom: 2.0,
+    left: 0.0,
+};
+const TILE_NUDGE_DOWN: Padding = Padding {
+    top: 2.0,
+    right: 0.0,
+    bottom: 0.0,
+    left: 0.0,
+};
+const TILE_NUDGE_RIGHT: Padding = Padding {
+    top: 0.0,
+    right: 0.0,
+    bottom: 0.0,
+    left: 2.0,
+};
+
 struct EventBus {
     sink: EventSink,
     receiver: ReceiverHandle,
@@ -1726,7 +1763,8 @@ fn view(app: &App) -> Element<'_, Message> {
                     chip("No sign-in", p),
                     chip("You choose the folder", p),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
             .spacing(9)
             .width(Length::Fill),
@@ -1735,7 +1773,7 @@ fn view(app: &App) -> Element<'_, Message> {
         .spacing(24)
         .align_y(Alignment::Center),
     )
-    .padding([19, 24])
+    .padding([15, 24])
     .width(Length::Fill)
     .style(ui::hero);
 
@@ -1755,6 +1793,7 @@ fn view(app: &App) -> Element<'_, Message> {
         device_empty_state(app.devices_loaded, app.devices_error.as_deref(), p)
     } else {
         scrollable(column(device_rows).spacing(8).width(Length::Fill))
+            .spacing(6)
             .height(Length::Fill)
             .into()
     };
@@ -1779,7 +1818,7 @@ fn view(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .align_y(Alignment::Center),
     ]
-    .spacing(9)
+    .spacing(8)
     .height(Length::Fill);
     if let Some(error) = app.devices_error.as_deref()
         && !app.devices.is_empty()
@@ -1860,13 +1899,13 @@ fn view(app: &App) -> Element<'_, Message> {
             column![
                 button(
                     text(if choosing { "Choosing…" } else { "Files…" })
-                        .size(12)
+                        .size(11.5)
                         .font(ui::MEDIUM)
                 )
                 .padding([5, 10])
                 .style(ui::secondary_button)
                 .on_press_maybe((!is_sending && !choosing).then_some(Message::PickFiles)),
-                button(text("Folder…").size(12).font(ui::MEDIUM))
+                button(text("Folder…").size(11.5).font(ui::MEDIUM))
                     .padding([5, 10])
                     .style(ui::secondary_button)
                     .on_press_maybe((!is_sending && !choosing).then_some(Message::PickFolder)),
@@ -1876,12 +1915,12 @@ fn view(app: &App) -> Element<'_, Message> {
         .spacing(12)
         .align_y(Alignment::Center),
     )
-    .padding([11, 12])
+    .padding([9, 12])
     .width(Length::Fill)
     .style(ui::inset);
 
     let file_section =
-        column![step_label("2", "Choose files or a folder", p), file_zone,].spacing(9);
+        column![step_label("2", "Choose files or a folder", p), file_zone,].spacing(8);
 
     let send_panel = container(
         column![
@@ -1898,10 +1937,10 @@ fn view(app: &App) -> Element<'_, Message> {
             send_action(app, target),
             pairing_row(app, target, p),
         ]
-        .spacing(15)
+        .spacing(10)
         .height(Length::Fill),
     )
-    .padding(20)
+    .padding(16)
     .width(Length::FillPortion(3))
     .height(Length::Fill)
     .style(ui::panel);
@@ -1975,6 +2014,7 @@ fn view(app: &App) -> Element<'_, Message> {
                 .spacing(8)
                 .width(Length::Fill),
             )
+            .spacing(6)
             .height(Length::Fixed(height)),
         );
     }
@@ -2032,6 +2072,7 @@ fn view(app: &App) -> Element<'_, Message> {
             })
             .collect();
         scrollable(column(rows).spacing(9).width(Length::Fill))
+            .spacing(6)
             .height(Length::Fill)
             .into()
     };
@@ -2055,36 +2096,36 @@ fn view(app: &App) -> Element<'_, Message> {
 
     let incoming_card = container(
         column![incoming_header, incoming_body]
-            .spacing(10)
+            .spacing(8)
             .width(Length::Fill),
     )
-    .padding(18)
+    .padding(16)
     .width(Length::Fill)
     .style(ui::panel);
 
     let activity_card = container(activity_block)
-        .padding(18)
+        .padding(16)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(ui::panel);
 
     let right_panel = column![incoming_card, activity_card]
-        .spacing(16)
+        .spacing(12)
         .width(Length::FillPortion(2))
         .height(Length::Fill);
 
     let body = row![send_panel, right_panel]
-        .spacing(16)
+        .spacing(12)
         .width(Length::Fill)
         .height(Length::Fill);
 
     container(
         column![header, hero, body]
-            .spacing(16)
+            .spacing(12)
             .width(Length::Fill)
             .height(Length::Fill),
     )
-    .padding(Padding::from([22, 26]))
+    .padding(Padding::from([16, 26]))
     .width(Length::Fill)
     .height(Length::Fill)
     .style(ui::canvas)
@@ -2242,7 +2283,7 @@ fn receiver_summary(
     container(
         column![
             row![
-                container(space()).width(7).height(7).style(ui::dot(dot)),
+                container(space()).width(8).height(8).style(ui::dot(dot)),
                 text(label).size(11.5).font(ui::SEMIBOLD).color(text_color),
             ]
             .spacing(7)
@@ -2290,10 +2331,11 @@ fn device_button<'a>(
 
     let trailing: Element<'_, Message> = if selected {
         container(text("✓").size(11).font(ui::BOLD).color(p.on_accent))
-            .width(21)
-            .height(21)
-            .center(21)
-            .style(ui::fill(p.accent, 999.0))
+            .width(20)
+            .height(20)
+            .center(20)
+            .padding(TILE_NUDGE_RIGHT)
+            .style(ui::fill(p.accent, ui::RADIUS_SMALL))
             .into()
     } else {
         text("Select").size(11).color(p.text_muted).into()
@@ -2334,8 +2376,8 @@ fn device_initial(device: &DeviceInfo) -> String {
 
 fn badge(label: &str, background: Color, text_color: Color) -> Element<'_, Message> {
     container(text(label).size(10).font(ui::SEMIBOLD).color(text_color))
-        .padding([1, 6])
-        .style(ui::fill(background, 999.0))
+        .padding([2, 6])
+        .style(ui::fill(background, ui::RADIUS_SMALL))
         .into()
 }
 
@@ -2603,6 +2645,7 @@ fn incoming_empty<'a>(
                 .width(34)
                 .height(34)
                 .center(34)
+                .padding(TILE_NUDGE_DOWN)
                 .style(ui::icon_tile_muted),
             column![
                 text("No incoming transfers")
@@ -2686,6 +2729,7 @@ fn incoming_row<'a>(item: &'a IncomingUi, p: &ui::Palette) -> Element<'a, Messag
                 .width(32)
                 .height(32)
                 .center(32)
+                .padding(TILE_NUDGE_DOWN)
                 .style(ui::icon_tile),
             content.width(Length::Fill),
         ]
@@ -2730,7 +2774,7 @@ fn auth_prompt(prompt: &AuthPromptUi, p: &ui::Palette) -> Element<'static, Messa
             allow: false,
             remember: false,
         });
-    let mut actions = row![allow, decline].spacing(6);
+    let mut actions = row![allow, decline].spacing(6).align_y(Alignment::Center);
     if prompt.stable {
         actions = actions
             .push(
@@ -2762,6 +2806,7 @@ fn auth_prompt(prompt: &AuthPromptUi, p: &ui::Palette) -> Element<'static, Messa
                     .width(30)
                     .height(30)
                     .center(30)
+                    .padding(TILE_NUDGE_UP)
                     .style(ui::warning_tile),
                 column![
                     text(format!("Approve {}?", prompt.name))
@@ -2807,6 +2852,7 @@ fn saved_banner(saved: &SavedUi, p: &ui::Palette) -> Element<'static, Message> {
                 .width(26)
                 .height(26)
                 .center(26)
+                .padding(TILE_NUDGE_RIGHT)
                 .style(ui::success_tile),
             column![
                 text(title)
@@ -2895,11 +2941,11 @@ fn encryption_row<'a>(
                 .size(10)
                 .font(ui::MEDIUM)
         )
-        .padding([3, 8])
+        .padding(COMPACT_BUTTON_PADDING)
         .style(ui::policy_button(enabled))
         .on_press(Message::ToggleEncryption),
         button(text("Save").size(10).font(ui::MEDIUM))
-            .padding([3, 8])
+            .padding(COMPACT_BUTTON_PADDING)
             .style(ui::secondary_button)
             .on_press(Message::SaveEncryptionPassphrase),
     ]
@@ -2908,7 +2954,7 @@ fn encryption_row<'a>(
     if configured {
         actions = actions.push(
             button(text("Clear").size(10).font(ui::MEDIUM))
-                .padding([3, 8])
+                .padding(COMPACT_BUTTON_PADDING)
                 .style(ui::secondary_button)
                 .on_press(Message::ClearEncryptionPassphrase),
         );
@@ -3000,7 +3046,7 @@ fn pairing_verification_row<'a>(
                     .color(p.text),
                 space().width(Length::Fill),
                 button(text("Cancel").size(10).font(ui::MEDIUM))
-                    .padding([3, 8])
+                    .padding(COMPACT_BUTTON_PADDING)
                     .style(ui::secondary_button)
                     .on_press(Message::RejectPairingCode {
                         address: prompt.address.clone(),
@@ -3099,7 +3145,7 @@ fn pairing_row<'a>(
 
     let action: Element<'a, Message> = if busy {
         button(text("Cancel").size(10).font(ui::MEDIUM))
-            .padding([3, 8])
+            .padding(COMPACT_BUTTON_PADDING)
             .style(ui::secondary_button)
             .on_press(Message::CancelPairing)
             .into()
@@ -3109,14 +3155,14 @@ fn pairing_row<'a>(
                 .size(10)
                 .font(ui::MEDIUM),
         )
-        .padding([3, 8])
+        .padding(COMPACT_BUTTON_PADDING)
         .style(ui::policy_button(false))
         .on_press_maybe((target.is_some() && !paired).then_some(Message::PairDevice))
         .into()
     };
 
     container(row![body, action].spacing(10).align_y(Alignment::Center))
-        .padding([8, 10])
+        .padding([7, 10])
         .width(Length::Fill)
         .style(ui::inset)
         .into()
@@ -3162,7 +3208,7 @@ fn trust_panel(
         list = list.push(
             row.push(
                 button(text("Remove").size(10).font(ui::MEDIUM))
-                    .padding([3, 7])
+                    .padding(COMPACT_BUTTON_TIGHT_PADDING)
                     .style(ui::secondary_button)
                     .on_press(Message::RemoveTrustedSender(address)),
             )
@@ -3179,11 +3225,11 @@ fn trust_panel(
                     .color(p.text),
                 space().width(Length::Fill),
                 button(text("Ask").size(10).font(ui::MEDIUM))
-                    .padding([3, 8])
+                    .padding(COMPACT_BUTTON_PADDING)
                     .style(ui::policy_button(policy == IncomingPolicy::Ask))
                     .on_press(Message::SetIncomingPolicy(IncomingPolicy::Ask)),
                 button(text("Trusted only").size(10).font(ui::MEDIUM))
-                    .padding([3, 8])
+                    .padding(COMPACT_BUTTON_PADDING)
                     .style(ui::policy_button(policy == IncomingPolicy::TrustedOnly))
                     .on_press(Message::SetIncomingPolicy(IncomingPolicy::TrustedOnly)),
             ]
@@ -3323,18 +3369,25 @@ fn send_action<'a>(app: &'a App, target: Option<&'a DeviceInfo>) -> Element<'a, 
             .align_y(Alignment::Center),
         button(
             row![
-                text(send_label).size(14).font(ui::SEMIBOLD),
-                space().width(Length::Fill),
-                text("→").size(16).font(ui::BOLD),
+                space().width(Length::Fixed(22.0)),
+                text(send_label)
+                    .size(14)
+                    .font(ui::SEMIBOLD)
+                    .width(Length::Fill)
+                    .center(),
+                container(text("→").size(16).font(ui::BOLD))
+                    .width(22)
+                    .height(22)
+                    .center(22),
             ]
             .align_y(Alignment::Center)
         )
         .width(Length::Fill)
-        .padding([11, 15])
+        .padding([10, 15])
         .style(ui::primary_button)
         .on_press_maybe(can_send.then_some(Message::SendClicked)),
     ]
-    .spacing(8);
+    .spacing(6);
     if let Some(result) = &app.send_result {
         let color = if result.ok {
             p.success_text
@@ -3343,7 +3396,7 @@ fn send_action<'a>(app: &'a App, target: Option<&'a DeviceInfo>) -> Element<'a, 
         };
         block = block.push(
             row![
-                container(space()).width(7).height(7).style(ui::dot(color)),
+                container(space()).width(8).height(8).style(ui::dot(color)),
                 text(&result.message)
                     .size(11.5)
                     .color(color)
@@ -3546,6 +3599,13 @@ mod ui {
     const DARK_NAME: &str = "Kalo Midnight";
     const LIGHT_NAME: &str = "Kalo Daylight";
 
+    /// Rectilinear geometry: panels and hero use a small 4 px corner, controls
+    /// and cards 3 px, tiny badges/tiles 2 px. Dots are the only round marks.
+    pub const RADIUS_PANEL: f32 = 4.0;
+    pub const RADIUS_CONTROL: f32 = 3.0;
+    pub const RADIUS_SMALL: f32 = 2.0;
+    const RADIUS_DOT: f32 = 1.5;
+
     pub fn palette(kind: ThemeKind) -> &'static Palette {
         match kind {
             ThemeKind::Dark => &DARK,
@@ -3629,12 +3689,12 @@ mod ui {
             border: Border {
                 color: p.border,
                 width: 1.0,
-                radius: 20.0.into(),
+                radius: RADIUS_PANEL.into(),
             },
             shadow: Shadow {
                 color: p.hero_shadow,
-                offset: Vector::new(0.0, 8.0),
-                blur_radius: 24.0,
+                offset: Vector::new(0.0, 3.0),
+                blur_radius: 10.0,
             },
             ..container::Style::default()
         }
@@ -3647,12 +3707,12 @@ mod ui {
             border: Border {
                 color: p.border,
                 width: 1.0,
-                radius: 18.0.into(),
+                radius: RADIUS_PANEL.into(),
             },
             shadow: Shadow {
                 color: p.panel_shadow,
-                offset: Vector::new(0.0, 6.0),
-                blur_radius: 18.0,
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 8.0,
             },
             ..container::Style::default()
         }
@@ -3665,7 +3725,7 @@ mod ui {
             border: Border {
                 color: p.border,
                 width: 1.0,
-                radius: 12.0.into(),
+                radius: RADIUS_CONTROL.into(),
             },
             ..container::Style::default()
         }
@@ -3678,7 +3738,7 @@ mod ui {
             border: Border {
                 color: p.accent_dim,
                 width: 1.0,
-                radius: 12.0.into(),
+                radius: RADIUS_CONTROL.into(),
             },
             ..container::Style::default()
         }
@@ -3691,7 +3751,7 @@ mod ui {
             border: Border {
                 color: p.notice_border,
                 width: 1.0,
-                radius: 12.0.into(),
+                radius: RADIUS_CONTROL.into(),
             },
             ..container::Style::default()
         }
@@ -3704,12 +3764,12 @@ mod ui {
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: 12.0.into(),
+                radius: RADIUS_PANEL.into(),
             },
             shadow: Shadow {
                 color: p.brand_shadow,
-                offset: Vector::new(0.0, 4.0),
-                blur_radius: 16.0,
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 6.0,
             },
             ..container::Style::default()
         }
@@ -3721,7 +3781,7 @@ mod ui {
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: 7.0.into(),
+                radius: RADIUS_SMALL.into(),
             },
             ..container::Style::default()
         }
@@ -3739,7 +3799,7 @@ mod ui {
                 border: Border {
                     color: if selected { p.accent } else { p.accent_dim },
                     width: 1.0,
-                    radius: 10.0.into(),
+                    radius: RADIUS_CONTROL.into(),
                 },
                 ..container::Style::default()
             }
@@ -3753,7 +3813,7 @@ mod ui {
             border: Border {
                 color: p.accent_dim,
                 width: 1.0,
-                radius: 10.0.into(),
+                radius: RADIUS_CONTROL.into(),
             },
             ..container::Style::default()
         }
@@ -3766,7 +3826,7 @@ mod ui {
             border: Border {
                 color: p.border,
                 width: 1.0,
-                radius: 10.0.into(),
+                radius: RADIUS_CONTROL.into(),
             },
             ..container::Style::default()
         }
@@ -3779,7 +3839,7 @@ mod ui {
             border: Border {
                 color: p.warning,
                 width: 1.0,
-                radius: 9.0.into(),
+                radius: RADIUS_CONTROL.into(),
             },
             ..container::Style::default()
         }
@@ -3792,7 +3852,7 @@ mod ui {
             border: Border {
                 color: p.success,
                 width: 1.0,
-                radius: 999.0.into(),
+                radius: RADIUS_CONTROL.into(),
             },
             ..container::Style::default()
         }
@@ -3805,7 +3865,7 @@ mod ui {
             border: Border {
                 color: p.warning,
                 width: 1.0,
-                radius: 11.0.into(),
+                radius: RADIUS_CONTROL.into(),
             },
             ..container::Style::default()
         }
@@ -3818,7 +3878,7 @@ mod ui {
             border: Border {
                 color: p.success,
                 width: 1.0,
-                radius: 10.0.into(),
+                radius: RADIUS_CONTROL.into(),
             },
             ..container::Style::default()
         }
@@ -3836,7 +3896,7 @@ mod ui {
             border: Border {
                 color: border,
                 width: 1.0,
-                radius: 7.0.into(),
+                radius: RADIUS_CONTROL.into(),
             },
             icon: p.text_muted,
             placeholder: p.text_muted,
@@ -3865,7 +3925,7 @@ mod ui {
                 border: Border {
                     color: border_color,
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: RADIUS_CONTROL.into(),
                 },
                 ..button::Style::default()
             }
@@ -3886,7 +3946,7 @@ mod ui {
             border: Border {
                 color: border_color,
                 width: 1.0,
-                radius: 9.0.into(),
+                radius: RADIUS_CONTROL.into(),
             },
             ..button::Style::default()
         }
@@ -3905,7 +3965,7 @@ mod ui {
                     ..p.accent
                 },
                 width: 1.0,
-                radius: 999.0.into(),
+                radius: RADIUS_PANEL.into(),
             },
             ..container::Style::default()
         }
@@ -3926,12 +3986,12 @@ mod ui {
             border: Border {
                 color: p.accent_dim,
                 width: 1.0,
-                radius: 999.0.into(),
+                radius: RADIUS_CONTROL.into(),
             },
             shadow: Shadow {
                 color: p.orb_shadow,
                 offset: Vector::new(0.0, 0.0),
-                blur_radius: 22.0,
+                blur_radius: 8.0,
             },
             ..container::Style::default()
         }
@@ -3951,11 +4011,11 @@ mod ui {
     }
 
     pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
-        fill(color, 999.0)
+        fill(color, RADIUS_DOT)
     }
 
     pub fn pill(background: Color) -> impl Fn(&Theme) -> container::Style {
-        fill(background, 999.0)
+        fill(background, RADIUS_CONTROL)
     }
 
     pub fn chip(theme: &Theme) -> container::Style {
@@ -3965,7 +4025,7 @@ mod ui {
             border: Border {
                 color: p.border,
                 width: 1.0,
-                radius: 999.0.into(),
+                radius: RADIUS_SMALL.into(),
             },
             ..container::Style::default()
         }
@@ -3988,7 +4048,7 @@ mod ui {
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: 6.0.into(),
+                radius: RADIUS_SMALL.into(),
             },
         }
     }
@@ -4014,12 +4074,12 @@ mod ui {
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: 11.0.into(),
+                radius: RADIUS_CONTROL.into(),
             },
             shadow: Shadow {
                 color: Color::from_rgba8(0x00, 0x00, 0x00, 0.25),
-                offset: Vector::new(0.0, 2.0),
-                blur_radius: 8.0,
+                offset: Vector::new(0.0, 1.0),
+                blur_radius: 3.0,
             },
             ..button::Style::default()
         }
@@ -4040,7 +4100,7 @@ mod ui {
             border: Border {
                 color: border_color,
                 width: 1.0,
-                radius: 9.0.into(),
+                radius: RADIUS_CONTROL.into(),
             },
             ..button::Style::default()
         }
@@ -4074,7 +4134,7 @@ mod ui {
                 border: Border {
                     color: border_color,
                     width: 1.0,
-                    radius: 12.0.into(),
+                    radius: RADIUS_CONTROL.into(),
                 },
                 ..button::Style::default()
             }

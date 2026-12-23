@@ -108,7 +108,7 @@ Or build from the root of a local checkout:
 
 ```sh
 ./packaging/ubuntu/build-deb.sh
-sudo apt install ./dist/kalo_0.1.2-1_amd64.deb
+sudo apt install ./dist/kalo_0.1.3-1_amd64.deb
 kalo
 ```
 

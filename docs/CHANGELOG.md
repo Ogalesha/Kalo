@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-23
+
+### Changed
+
+- Reworked the desktop UI with a rectilinear, low-radius visual language:
+  squared panels, cards, chips, badges, tiles, status markers and nested-frame
+  hero motif; tighter spacing and shadows.
+- Centered button labels horizontally and vertically, including the primary
+  send action and compact controls; added optical alignment for fixed-size icon
+  tiles; reserved scrollbar spacing so right-aligned labels stay clear.
+- Fixed the device list viewport so complete device rows are visible instead of
+  clipped avatars and selection markers.
+- Package version is now 0.1.3.
+
 ## [0.1.2] - 2026-12-23
 
 ### Changed
