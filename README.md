@@ -28,7 +28,7 @@ Built with **Rust** and **[iced](https://iced.rs/)**, Kalo provides a desktop in
 - **Send one file, several files, or a folder:** pick individual files or a whole folder. Folders are scanned off the UI thread, hidden entries and symbolic links are skipped, and files are sent sequentially with one batch progress view.
 - **Block known malware:** a bundled baseline plus a public SHA-256 feed blocks malicious files on both send and receive. The feed is served by two endpoints (raw GitHub and jsDelivr), cached append-only so a compromised endpoint cannot silently remove hashes already learned, refreshed in the background, and never blocks a transfer when the network is unavailable.
 - **Encrypt Kalo-to-Kalo transfers (optional):** set a shared passphrase and enable encryption to wrap files in an authenticated container that only another Kalo with the same passphrase can open. Filenames and sizes are encrypted too, and standard OPP receivers keep working while encryption is off.
-- **Pair Kalo devices for authenticated transfers:** a three-message SPAKE2 exchange over OPP pins each device's Ed25519 identity. Once paired, every file is encrypted with a per-device ratchet, signed by the sender, and accepted only from that pinned device. Pairing is reciprocal: both sides trust each other without a second approval.
+- **Pair Kalo devices for authenticated transfers:** a SPAKE2 exchange with an out-of-band code check over OPP pins each device's Ed25519 identity. Both devices show the same 8-digit code; nothing is trusted until both users compare it and confirm. Once paired, every file is encrypted with a per-device ratchet, signed by the sender, and accepted only from that pinned device. Pairing is reciprocal: both sides trust each other after the confirmation.
 - **Find files by sender:** incoming files default to `Downloads/Kalo/<device name>/`, so transfers from different devices stay apart. Repeated names become `name_1.ext`, `name_2.ext`, … without overwriting existing files.
 - **Keep the passphrase in the OS keyring:** the shared encryption passphrase is stored through the platform secret service when one is available, with a plaintext migration from older settings and a private-file fallback.
 - **Approve incoming senders:** allow a file once, remember the sender, decline, or block. Choose **Trusted only** to reject unknown senders without prompting.
@@ -76,7 +76,7 @@ The Linux status-area icon uses StatusNotifierItem. KDE Plasma, Cinnamon, XFCE a
 
 On macOS, Kalo uses Apple's IOBluetooth framework. Grant Bluetooth permission when macOS asks. Sending requires macOS 11 or newer and a paired destination. Receiving is not implemented in Kalo: enable **System Settings → General → Sharing → Bluetooth Sharing** and choose its destination folder. The macOS receiver runs outside Kalo, so Kalo's sender approval and malware scan do not apply to files received that way. Because macOS has no Kalo receiver, it can start a pairing request but cannot answer one, and a pairing cannot complete until a Kalo receiver is available on the other side.
 
-On Windows, Kalo uses WinRT Bluetooth APIs and its own RFCOMM/OBEX implementation; BlueZ, `obexd`, and D-Bus are not required. This path is still experimental, and there is no notification-area icon on Windows yet.
+On Windows, Kalo uses WinRT Bluetooth APIs and its own RFCOMM/OBEX implementation; BlueZ, `obexd`, and D-Bus are not required. This path is still experimental, and its notification-area icon has not yet been validated on physical Windows hardware.
 
 To compile from source, use a recent Rust toolchain (edition 2024; Rust 1.98 or newer is documented as working). Windows builds require the MSVC Rust toolchain, Visual Studio Build Tools, and the Windows SDK. macOS builds require Xcode Command Line Tools.
 
@@ -108,7 +108,7 @@ Or build from the root of a local checkout:
 
 ```sh
 ./packaging/ubuntu/build-deb.sh
-sudo apt install ./dist/kalo_0.1.0-1_amd64.deb
+sudo apt install ./dist/kalo_0.1.1-1_amd64.deb
 kalo
 ```
 
@@ -162,7 +162,7 @@ To build from the root of a Windows checkout with the MSVC toolchain installed:
 powershell -ExecutionPolicy Bypass -File packaging\windows\build-zip.ps1
 ```
 
-Unpack the generated `dist\kalo-<version>-<arch>.zip` and run `kalo.exe`. There is no Windows installer, notification-area icon, or background receiver service yet. See [Windows packaging notes](packaging/windows/README.md).
+Unpack the generated `dist\kalo-<version>-<arch>.zip` and run `kalo.exe`. There is no Windows installer or background receiver service yet; the notification-area icon still needs physical Windows validation. See [Windows packaging notes](packaging/windows/README.md).
 
 ### Run directly from source
 
@@ -191,9 +191,12 @@ Pairing replaces the shared passphrase as the sender identity check. It creates 
 
 1. On **both** devices, open Kalo, set the same passphrase of at least 12 characters under **File encryption**, and keep the receiver running.
 2. On either device, select the other device and choose **Pair** in the send panel.
-3. The other device receives three small Kalo pairing objects over OPP. When it reports success, both sides show **Paired**.
+3. The other device receives the Kalo pairing objects over OPP. Compare the 8-digit code shown on both screens and choose **Codes match** on each device only when they match. Use **Codes don't match** if they differ.
+4. After both sides confirm, both show **Paired**. Choosing **Codes don't match** before confirming leaves the devices unpaired; if the final reply is lost or one side cancels after its confirmation was delivered, the other side can still finish, so remove the entry and pair again if the devices disagree.
 
-Pairing uses SPAKE2 over the shared passphrase, then pins each device's Ed25519 public key and derives independent outgoing and incoming HMAC ratchets. Later files use `KALOENC2` containers, are signed by the sender, and advance each direction's chain by one step. Replays, skipped-ahead steps, wrong signatures, and containers from an unpaired identity are rejected. A paired device is never silently downgraded to plaintext or to the shared-passphrase container: the receiver deletes such pushes from a paired address instead of saving them. Remove the device from **Senders** to unpair it. If earlier sends failed or were cancelled, the sender burns those chain steps; the receiver accepts a bounded forward skip (up to 4096 steps) and stores the new position.
+Pairing uses SPAKE2 over the shared passphrase, derives an 8-digit code from the SPAKE2 session, the signed transcript and both Ed25519 public keys, and pins each identity only after both users confirm the same code. It then derives independent outgoing and incoming HMAC ratchets. Later files use `KALOENC2` containers, are signed by the sender, and advance each direction's chain by one step. Replays, skipped-ahead steps, wrong signatures, and containers from an unpaired identity are rejected. A paired device is never silently downgraded to plaintext or to the shared-passphrase container: the receiver deletes such pushes from a paired address instead of saving them. Remove the device from **Senders** to unpair it. If earlier sends failed or were cancelled, the sender burns those chain steps; the receiver accepts a bounded forward skip (up to 4096 steps) and stores the new position.
+
+Both devices must run a version that supports fingerprinted pairing; legacy `KALOPAIR1` objects are rejected instead of silently skipping the code check. Devices already paired keep their pinned identity and ratchets until the pairing is removed.
 
 A Kalo receiver is required to complete pairing, so macOS (which cannot receive) can start but not finish the exchange. Linux and Windows can pair with each other.
 
@@ -254,7 +257,7 @@ Kalo's goal is to be useful for file transfer without becoming a remote-access t
 - **Files only, in both directions.** Kalo implements Object Push, not dial-up networking, serial-port, HID, or remote-control profiles. It never executes or opens transferred content, and it exposes no command channel to a peer. The macOS receiver is Apple's Bluetooth Sharing, not a Kalo control service.
 - **Malware hash blocklist.** Outgoing files are hashed and refused if their SHA-256 digest is on the list. Incoming files are written to a private staging area, hashed, and deleted instead of saved when blocked. The list combines a bundled baseline with the MIT-licensed [romainmarcoux/malicious-hash](https://github.com/romainmarcoux/malicious-hash) feeds, fetched from raw GitHub and jsDelivr, cached under Kalo's config directory, refreshed at most daily in the background, and stored as sorted binary hashes for low memory use. Refreshes merge hashes already cached, so a compromised endpoint cannot silently remove a known detection.
 - **Optional app-layer encryption.** With a shared passphrase, Kalo wraps outgoing files in an authenticated `KALOENC1` container using Argon2id and XChaCha20-Poly1305. The original filename and size are encrypted; each 1 MiB chunk and a final record are authenticated, so tampering, truncation, reordering, and trailing data are rejected. Only Kalo with the same passphrase can decrypt the result; stock OPP receivers see an opaque container. Encryption is off by default and never replaces the malware scan: the receiver decrypts into private staging and scans the plaintext before saving.
-- **Authenticated paired devices.** Pairing uses SPAKE2 over the shared passphrase, pins an Ed25519 identity on each side, and derives independent directional hash ratchets. Paired transfers use a signed `KALOENC2` container and are accepted only from the pinned device; replayed steps, forward skips beyond the bounded window, wrong signatures, and unpaired identities are rejected. Removing the device unpairs it. Pairing is reciprocal, so no second approval is needed after the exchange.
+- **Authenticated paired devices.** Pairing uses SPAKE2 over the shared passphrase, shows an 8-digit code derived from the session, transcript and both identities on both devices, and pins an identity only after both users confirm the matching code. It derives independent directional hash ratchets. Paired transfers use a signed `KALOENC2` container and are accepted only from the pinned device; replayed steps, forward skips beyond the bounded window, wrong signatures, and unpaired identities are rejected. Removing the device unpairs it. Pairing is reciprocal after both confirmations.
 - **Sender approval.** Incoming pushes from unknown Bluetooth addresses wait for an explicit decision or are rejected. Decisions are keyed by normalized Bluetooth address; Windows identities that only have a name are never remembered. Kalo pairing objects bypass the file prompt but never enter the save folder, are size-bounded, and are authenticated by SPAKE2 and signatures before any trust state changes.
 - **Hardened file handling.** Remote filenames are stripped of path separators, control characters, Windows alternate-data-stream characters, trailing dots/spaces, and reserved device names. Symlinks and special files are not sent. Received files keep owner-only permissions on Unix and get Mark-of-the-Web on Windows. Files are grouped by sender and never overwrite an existing file; collisions use `name_1.ext`, `name_2.ext`, and so on. Announced and actual sizes are checked against the OPP 4 GB cap, free space is checked on both the save and staging filesystems, and oversized staged data is deleted instead of saved.
 - **Bounded resource use.** Hashing streams with a 64 KiB buffer; incoming concurrency, file count, file size, feed size, and blocklist memory are capped. Unknown-size transfers keep checking free space while they grow, and Windows re-checks every 64 MiB. Refresh failures fall back to the last cached list and never block a transfer.
@@ -271,19 +274,19 @@ The complete threat model, guarantees, and non-goals are in [SECURITY.md](SECURI
 
 **Receiver reliability:** Linux uses an OBEX agent registered with `obexd`, with retries after service or session-bus interruptions. When Blueman's transfer service owns the only agent slot, the UI can open a 10-minute receive window: Kalo snapshots Blueman's plugin state, asks the applet to pause `TransferService`, and restores the previous state when the window closes or expires. An empty plugin list means "no overrides": it relies on Blueman's autoload and does not unload a plugin that is already loaded, so Kalo restores the exact original list. An explicit disable by the user is preserved. In-flight transfers finish before Kalo unregisters, and a guard process plus a recovery marker restore Blueman if Kalo dies. On Windows, Kalo advertises its own OPP service while the app is running. A shared event system keeps transfer and receiver status consistent between the UI and CLI.
 
-**Desktop integration:** the Linux status-area icon uses StatusNotifierItem and offers **Open Kalo** and **Quit Kalo**. Closing the window hides it when the tray is available, so the receiver keeps running in the background.
+**Desktop integration:** the Linux status-area icon uses StatusNotifierItem and offers **Open Kalo** and **Quit Kalo**. Closing the window hides it when the tray is available, so the receiver keeps running in the background. On Windows, a native notification-area icon offers the same Open and Quit actions and a status tooltip; closing the window hides to the notification area only when the icon was created.
 
 ## Known limitations
 
 - **macOS cannot receive through Kalo.** Apple exposes no public OPP receiver API, so Kalo uses the system Bluetooth Sharing service for incoming files. That service is outside Kalo's approval prompt and malware scan.
 - **macOS has not been validated on Apple hardware by this project.** The backend is type-checked and CI builds and smoke-tests the app bundle, but pairing, sending, and permission prompts still need real-device testing.
-- **Windows is experimental.** Sending, receiving, pairing, trust persistence and Bluetooth radio edge cases need tests on physical Windows 10/11 machines. Windows builds are unsigned and there is no notification-area icon yet.
+- **Windows is experimental.** Sending, receiving, pairing, trust persistence, Bluetooth radio edge cases and the native notification-area icon need tests on physical Windows 10/11 machines. Windows builds are unsigned and there is no installer yet.
 - **The GUI does not perform active discovery.** It refreshes the operating system's known-device list; the CLI supports timed discovery.
 - **On Linux, only one OBEX agent can occupy the registration slot at a time.** Blueman's transfer service normally owns it, so Kalo offers an explicit 10-minute receive window instead of competing for the slot. Other transfer tools that own the agent still conflict with Kalo, and the handoff depends on Blueman's D-Bus applet API.
 - **The Linux tray depends on the desktop.** GNOME requires an AppIndicator extension; without a StatusNotifierItem host, Kalo cannot hide to the panel.
 - **Linux packages built locally are tied to the build machine.** Binary compatibility across different distributions, architectures, or older glibc versions is not guaranteed.
 - **Encryption is optional, Kalo-only, and off by default for unpaired devices.** Without it, confidentiality depends on the Bluetooth link encryption provided by pairing and the operating system. A stock OPP receiver or Apple's Bluetooth Sharing cannot open a Kalo container and saves it as an opaque file.
-- **The shared passphrase proves knowledge, not a specific sender.** Anyone who learns the passphrase can create containers the receiver will accept, and a first-time pairing can be relayed by an attacker who knows the passphrase and can intercept OPP traffic. Pairing has no out-of-band fingerprint comparison. Pair only on a trusted network and remove devices you no longer use.
+- **The shared passphrase proves knowledge, not a specific sender.** Anyone who learns the passphrase can create `KALOENC1` containers the receiver will accept. For Kalo pairing, each device shows an 8-digit code derived from the SPAKE2 session and both Ed25519 identities; confirm only when both screens match. An attacker who knows the passphrase and relays the pairing objects gets a different code on the two devices, but a user who ignores the comparison can still be tricked. Pair only on a trusted network and remove devices you no longer use.
 - **Paired-device ratchets provide past-step forward secrecy, not post-compromise recovery.** If a device's current chain key is stolen, an attacker can derive later steps for that direction; earlier steps remain protected after their keys are erased. The long-term Ed25519 identity is stored unencrypted in the private app-data directory.
 - **The passphrase storage depends on the platform keyring.** When no Secret Service, Keychain, or Credential Manager is available, Kalo warns and keeps the passphrase in the owner-only settings file so the receiver still works. Anyone who can read that file can recover the passphrase.
 - **Encrypted outer metadata remains visible.** The Bluetooth peer sees a random `.kalo` container name and the ciphertext size; the original filename and plaintext size are encrypted. A saved decrypted file is ordinary plaintext at rest.
@@ -311,6 +314,15 @@ cargo +nightly install cargo-fuzz --locked
 cargo +nightly fuzz run obex_parser -- -max_total_time=60
 cargo +nightly fuzz run filename -- -max_total_time=60
 ```
+
+An opt-in end-to-end harness exercises one real OPP transfer between two Kalo instances over virtual Bluetooth controllers:
+
+```sh
+cargo build --locked
+sudo KALO_BIN="$PWD/target/debug/kalo" scripts/e2e-virtual.sh
+```
+
+It requires root, `/dev/vhci`, `btvirt` (Ubuntu `bluez-test-tools`, Arch `bluez-utils`), and a dedicated Linux environment with no host Bluetooth adapters and no running host `bluetoothd`/`obexd`. The script uses a private D-Bus/BlueZ/obexd stack, isolated Kalo configuration and a private mount namespace for `/var/lib/bluetooth`; it never stops host services. It exits with code `77` when the environment does not meet those requirements. This harness complements, and does not replace, testing on physical hardware.
 
 Shared modules cover the `iced` UI, platform interface, receiver status, event handling, settings, trust decisions, selection handling, cancellation, security policy, encryption containers, and download paths. Receiver filename sanitization is compiled on Linux and Windows, where Kalo hosts the incoming transfer. Linux-specific modules integrate with BlueZ and `obexd`; Windows-specific modules implement WinRT RFCOMM/OBEX operations; macOS-specific modules use IOBluetooth.
 

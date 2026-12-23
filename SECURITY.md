@@ -144,17 +144,25 @@ Kalo-to-Kalo transfer, the following applies:
 Kalo pairing is optional and requires the same shared passphrase on both
 devices. It is the only mode that proves which device sent a file.
 
-- The exchange is a three-object SPAKE2 handshake carried as OPP pushes:
-  request, response, and confirmation. The passphrase is the SPAKE2 password;
-  the protocol magic is `KALOPAIR1` and the filenames are
-  `kalo-pair-*.kalopair`.
+- The exchange is a four-object SPAKE2 handshake carried as OPP pushes:
+  request, response, confirmation, and final. The passphrase is the SPAKE2
+  password; the protocol magic is `KALOPAIR2` and the filenames are
+  `kalo-pair-*.kalopair`. Legacy `KALOPAIR1` objects are rejected.
 - Each object carries the sender's Ed25519 public key and a signature over the
-  serialized object. The response and confirmation add a transcript hash and
-  an HMAC proof derived from the SPAKE2 session, so an object from a different
-  exchange or a different identity is rejected.
-- The initiator pins the responder's identity only after verifying the
-  response proof. The responder pins the initiator only after verifying the
-  confirmation. Response and confirmation objects require pending state.
+  serialized object. The response, confirmation, and final objects add a
+  transcript hash and an HMAC proof derived from the SPAKE2 session, so an
+  object from a different exchange or a different identity is rejected.
+- Both sides derive an 8-digit code from the SPAKE2 session, the signed
+  transcript, and both Ed25519 public keys. The initiator displays it after
+  verifying the response and sends its confirmation only after the user
+  confirms the code; the responder displays the same code after verifying that
+  confirmation and sends the final object only after its user confirms.
+- Neither side pins the peer until both confirmations have occurred: the
+  responder writes trust when building the final object after verifying the
+  initiator's confirmation, and the initiator writes trust only after verifying
+  the responder's final object. Mismatch, cancellation, expiry, or a stale
+  object before confirmation leaves the local trust store and ratchets
+  unchanged.
 - Pairing is reciprocal: a successful exchange writes a trust decision for the
   peer on both devices, so no additional incoming approval is shown in either
   direction.
@@ -251,12 +259,20 @@ devices. It is the only mode that proves which device sent a file.
   create containers the receiver will accept. Argon2id slows guessing but
   cannot make a weak passphrase safe. Use pairing between Kalo devices when
   sender authentication matters.
-- **Pairing has no out-of-band fingerprint comparison.** The passphrase
-  authenticates the SPAKE2 exchange, but an attacker who knows the passphrase
-  and can actively intercept or relay the OPP objects during the first pairing
-  could substitute an identity. Pair on a trusted network and compare the
-  paired device out of band if the threat model requires it. Later transfers
-  are bound to the pinned key and reject a substituted identity.
+- **Fingerprint confirmation relies on the user.** Pairing derives an 8-digit
+  code from the SPAKE2 session, transcript, and both Ed25519 identities, and
+  nothing is pinned until both sides confirm. An attacker who knows the
+  passphrase and relays or substitutes the pairing objects gets a different
+  code on the two devices, but a user who confirms without comparing the
+  screens can still pair with the attacker. Confirmed pairings bind later
+  transfers to the pinned key and reject a substituted identity. Pair on a
+  trusted network and remove devices you no longer use.
+- **A pairing can be left one-sided by delivery failure or late cancellation.**
+  The responder pins the peer when both confirmations have been verified and it
+  builds the final object; if that final OPP push is lost, or the initiator
+  cancels after its confirmation was already delivered, the responder can finish
+  paired while the initiator times out unpaired. Remove the entry from the
+  paired side and pair again if the devices disagree.
 - **Paired-device ratchets provide past-step forward secrecy, not
   post-compromise recovery.** An attacker who obtains the current chain key can
   derive later steps for that direction; earlier steps remain protected after

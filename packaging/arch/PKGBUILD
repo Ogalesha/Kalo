@@ -3,7 +3,7 @@
 # Builds the latest `main` branch. A stable `kalo` package can be published
 # once tagged releases are available.
 pkgname=kalo-git
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Bluetooth file transfer over OBEX/OPP"
 arch=('x86_64' 'aarch64')

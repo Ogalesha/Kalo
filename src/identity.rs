@@ -3,15 +3,19 @@
 //! Kalo keeps one Ed25519 identity per installation. Pairing two devices uses
 //! SPAKE2 over the shared encryption passphrase, so an eavesdropper who sees
 //! the pairing objects cannot mount an offline guess or impersonate either
-//! side. The three pairing objects are ordinary OPP pushes:
+//! side. The four pairing objects are ordinary OPP pushes:
 //!
 //! 1. initiator → responder: `request` (SPAKE2 share + identity key)
 //! 2. responder → initiator: `response` (SPAKE2 share + proof + identity key)
-//! 3. initiator → responder: `confirm` (proof that both derived the same key)
+//! 3. initiator → responder: `confirm` (proof sent after the initiator confirms
+//!    the displayed fingerprint)
+//! 4. responder → initiator: `final` (proof sent after the responder confirms
+//!    the same fingerprint)
 //!
-//! Both sides pin the other identity key and derive two independent
-//! hash-ratchet chains. Paired transfers then use [`crate::crypto`]'s
-//! KALOENC2 containers instead of the shared passphrase container.
+//! Both sides derive a short fingerprint from the pairing session and the two
+//! identities. Nothing is pinned until the users compare the code and confirm
+//! on both devices. Paired transfers then use [`crate::crypto`]'s KALOENC2
+//! containers instead of the shared passphrase container.
 //!
 //! Pairing files are never saved as received files: the receiver recognizes
 //! the `kalo-pair-*.kalopair` name, processes the object, and deletes it.
@@ -45,7 +49,10 @@ use crate::settings;
 use crate::trust::{TrustStore, normalize_key};
 
 /// Magic inside every pairing object.
-const PAIR_MAGIC: &str = "KALOPAIR1";
+const PAIR_MAGIC: &str = "KALOPAIR2";
+/// Pairing objects from older Kalo versions are rejected instead of silently
+/// skipping the out-of-band fingerprint confirmation.
+const LEGACY_PAIR_MAGIC: &str = "KALOPAIR1";
 /// Pairing objects are small JSON documents; anything larger is hostile.
 pub(crate) const MAX_PAIR_BYTES: u64 = 64 * 1024;
 /// A pending pairing is abandoned after this long. The two OPP transfers that
@@ -266,7 +273,7 @@ struct PairWire {
 /// The canonical bytes covered by a pairing signature. Length prefixes keep a
 /// peer from moving bytes between fields.
 fn signed_bytes(wire: &PairWire) -> Vec<u8> {
-    let mut out = b"KaloPair signature v1".to_vec();
+    let mut out = b"KaloPair signature v2".to_vec();
     for field in [
         wire.kind.as_bytes(),
         wire.pake.as_bytes(),
@@ -297,9 +304,16 @@ fn parse_pair(bytes: &[u8]) -> Result<ParsedPair> {
         "the pairing object is too large"
     );
     let wire: PairWire = serde_json::from_slice(bytes).context("parse the pairing object")?;
+    ensure!(
+        wire.magic != LEGACY_PAIR_MAGIC,
+        "this pairing object uses an older Kalo pairing version; update both devices and try again"
+    );
     ensure!(wire.magic == PAIR_MAGIC, "not a Kalo pairing object");
     ensure!(
-        matches!(wire.kind.as_str(), "request" | "response" | "confirm"),
+        matches!(
+            wire.kind.as_str(),
+            "request" | "response" | "confirm" | "final"
+        ),
         "unknown pairing object kind"
     );
     let pake = hex::decode(&wire.pake).context("invalid pairing exchange value")?;
@@ -344,7 +358,7 @@ fn parse_pair(bytes: &[u8]) -> Result<ParsedPair> {
     } else {
         ensure!(
             transcript.is_some() && proof.is_some(),
-            "the pairing response is missing its proof"
+            "the pairing reply is missing its proof"
         );
     }
     DeviceIdentity::verify(&public, &signed_bytes(&wire), &signature)?;
@@ -393,12 +407,20 @@ pub struct InitiatorState {
     nonce: [u8; 16],
 }
 
-/// Responder half of an in-flight pairing.
+/// Responder half of an in-flight pairing. The responder confirms its user
+/// after the initiator's confirmation arrives, so no trust state is written
+/// before both users compared the displayed fingerprint.
 pub struct ResponderState {
     transcript_hash: [u8; 32],
     peer_public: [u8; 32],
     peer_name: String,
     session: Zeroizing<[u8; 32]>,
+    peer_nonce: [u8; 16],
+    responder_pake: Vec<u8>,
+    fingerprint: [u8; 32],
+    code: String,
+    initiator_confirmed: bool,
+    local_confirmed: bool,
 }
 
 /// Build the first pairing object and keep the SPAKE2 state.
@@ -471,7 +493,7 @@ pub fn accept_request(
         .finish(&parsed.pake)
         .map_err(|_| anyhow!("pairing failed: the shared passphrase does not match"))?;
     let request_hash = hash_parts(&[request]);
-    let response_key = hkdf32(&shared, &request_hash, b"Kalo pairing response proof v1");
+    let response_key = hkdf32(&shared, &request_hash, b"Kalo pairing response proof v2");
     let proof = hmac32(
         &response_key,
         &[
@@ -503,8 +525,14 @@ pub fn accept_request(
     let session = Zeroizing::new(hkdf32(
         &shared,
         &transcript_hash,
-        b"Kalo pairing session v1",
+        b"Kalo pairing session v2",
     ));
+    let (fingerprint, code) = pairing_fingerprint(
+        &session[..],
+        &transcript_hash,
+        &parsed.public,
+        &identity.public(),
+    );
     Ok((
         response_bytes.clone(),
         ResponderState {
@@ -512,14 +540,38 @@ pub fn accept_request(
             peer_public: parsed.public,
             peer_name: clean_name(&parsed.wire.name),
             session,
+            peer_nonce: parsed.nonce,
+            responder_pake: share,
+            fingerprint,
+            code,
+            initiator_confirmed: false,
+            local_confirmed: false,
         },
     ))
 }
 
 impl ResponderState {
+    /// The short code both users compare before confirming.
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn peer_name(&self) -> &str {
+        &self.peer_name
+    }
+
+    pub fn initiator_confirmed(&self) -> bool {
+        self.initiator_confirmed
+    }
+
+    /// Record the local user's confirmation after comparing the code.
+    pub fn local_confirm(&mut self) {
+        self.local_confirmed = true;
+    }
+
     /// Verify the initiator's confirmation. Only a peer that derived the same
-    /// SPAKE2 session can produce it.
-    pub fn finish(self, confirm: &[u8]) -> Result<PairedPeer> {
+    /// SPAKE2 session and saw the same transcript can produce it.
+    pub fn verify_initiator_confirm(&mut self, confirm: &[u8]) -> Result<()> {
         let parsed = parse_pair(confirm)?;
         ensure!(
             parsed.wire.kind == "confirm",
@@ -537,10 +589,14 @@ impl ResponderState {
             parsed.wire.transcript == hex::encode(self.transcript_hash),
             "the pairing confirmation transcript is malformed"
         );
+        ensure!(
+            parsed.nonce == self.peer_nonce,
+            "the pairing confirmation has the wrong session nonce"
+        );
         let confirm_key = hkdf32(
             &self.session[..],
             &self.transcript_hash,
-            b"Kalo pairing confirm v1",
+            b"Kalo pairing confirm v2",
         );
         let expected = hmac32(&confirm_key, &[b"initiator", &self.transcript_hash]);
         ensure!(
@@ -550,20 +606,160 @@ impl ResponderState {
                 .is_some_and(|proof| constant_time_eq(proof, &expected)),
             "the pairing confirmation proof is invalid"
         );
+        self.initiator_confirmed = true;
+        Ok(())
+    }
+
+    /// Build the final object once both users confirmed. Both sides pin the
+    /// peer only after this proof has been verified.
+    pub fn finish(self, identity: &DeviceIdentity) -> Result<(Vec<u8>, PairedPeer)> {
+        ensure!(
+            self.initiator_confirmed,
+            "the initiator has not confirmed the pairing yet"
+        );
+        ensure!(
+            self.local_confirmed,
+            "the pairing code has not been confirmed on this device yet"
+        );
+        let final_key = hkdf32(
+            &self.session[..],
+            &self.transcript_hash,
+            b"Kalo pairing final v2",
+        );
+        let proof = hmac32(
+            &final_key,
+            &[b"responder-final", &self.transcript_hash, &self.fingerprint],
+        );
+        let final_wire = PairWire {
+            magic: PAIR_MAGIC.into(),
+            kind: "final".into(),
+            pake: hex::encode(&self.responder_pake),
+            identity: identity.public_hex(),
+            name: identity.name().to_string(),
+            nonce: hex::encode(self.peer_nonce),
+            transcript: hex::encode(self.transcript_hash),
+            proof: hex::encode(proof),
+            sig: String::new(),
+        };
+        let signature = identity.sign(&signed_bytes(&final_wire));
+        let final_wire = PairWire {
+            sig: hex::encode(signature),
+            ..final_wire
+        };
+        let bytes = serialize_wire(&final_wire)?;
+        let (a2b, b2a) = derive_chains(&self.session[..], &self.transcript_hash);
+        Ok((
+            bytes,
+            PairedPeer {
+                public: self.peer_public,
+                name: self.peer_name,
+                send_chain: b2a,
+                recv_chain: a2b,
+            },
+        ))
+    }
+}
+
+/// Initiator-side state after a valid response. The confirmation object is
+/// ready but is only sent after the user compares the fingerprint.
+pub struct InitiatorVerification {
+    session: Zeroizing<[u8; 32]>,
+    transcript_hash: [u8; 32],
+    peer_public: [u8; 32],
+    peer_name: String,
+    nonce: [u8; 16],
+    fingerprint: [u8; 32],
+    code: String,
+    confirm: Vec<u8>,
+}
+
+impl InitiatorVerification {
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn peer_name(&self) -> &str {
+        &self.peer_name
+    }
+
+    pub fn confirm_bytes(&self) -> &[u8] {
+        &self.confirm
+    }
+
+    /// Verify the responder's final object after both users confirmed.
+    pub fn finish(&self, final_bytes: &[u8]) -> Result<PairedPeer> {
+        let parsed = parse_pair(final_bytes)?;
+        ensure!(
+            parsed.wire.kind == "final",
+            "expected the responder's final confirmation"
+        );
+        ensure!(
+            parsed.transcript == Some(self.transcript_hash),
+            "the final confirmation has the wrong transcript"
+        );
+        ensure!(
+            parsed.public == self.peer_public,
+            "the final confirmation comes from a different identity"
+        );
+        ensure!(
+            parsed.wire.transcript == hex::encode(self.transcript_hash),
+            "the final confirmation transcript is malformed"
+        );
+        ensure!(
+            parsed.nonce == self.nonce,
+            "the final confirmation has the wrong session nonce"
+        );
+        let final_key = hkdf32(
+            &self.session[..],
+            &self.transcript_hash,
+            b"Kalo pairing final v2",
+        );
+        let expected = hmac32(
+            &final_key,
+            &[b"responder-final", &self.transcript_hash, &self.fingerprint],
+        );
+        ensure!(
+            parsed
+                .proof
+                .as_ref()
+                .is_some_and(|proof| constant_time_eq(proof, &expected)),
+            "the final confirmation proof is invalid"
+        );
         let (a2b, b2a) = derive_chains(&self.session[..], &self.transcript_hash);
         Ok(PairedPeer {
             public: self.peer_public,
-            name: self.peer_name,
-            send_chain: b2a,
-            recv_chain: a2b,
+            name: self.peer_name.clone(),
+            send_chain: a2b,
+            recv_chain: b2a,
         })
     }
 }
 
+/// Bytes and display code derived from the SPAKE2 session, the signed
+/// transcript, and both Ed25519 identities. A relay with substituted keys or
+/// a different session produces a different code on the two devices.
+fn pairing_fingerprint(
+    session: &[u8],
+    transcript_hash: &[u8; 32],
+    initiator: &[u8; 32],
+    responder: &[u8; 32],
+) -> ([u8; 32], String) {
+    let identity_binding = hash_parts(&[
+        b"Kalo pairing identities v2",
+        initiator,
+        responder,
+        transcript_hash,
+    ]);
+    let digest = hkdf32(session, transcript_hash, &identity_binding);
+    let value = u64::from_be_bytes(digest[..8].try_into().expect("fixed slice")) % 100_000_000;
+    let code = format!("{:04} {:04}", value / 10_000, value % 10_000);
+    (digest, code)
+}
+
 fn derive_chains(session: &[u8], transcript_hash: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
     (
-        hkdf32(session, transcript_hash, b"Kalo chain A to B v1"),
-        hkdf32(session, transcript_hash, b"Kalo chain B to A v1"),
+        hkdf32(session, transcript_hash, b"Kalo chain A to B v2"),
+        hkdf32(session, transcript_hash, b"Kalo chain B to A v2"),
     )
 }
 
@@ -573,9 +769,20 @@ struct Pending<T> {
     started: Instant,
 }
 
+/// Initiator side of a pending pairing. `Verifying` holds a ready
+/// confirmation object that is sent only after the user compares the code;
+/// `confirmed` then gates accepting the responder's final object.
+enum OutgoingState {
+    Requested(InitiatorState),
+    Verifying {
+        verification: InitiatorVerification,
+        confirmed: bool,
+    },
+}
+
 #[derive(Default)]
 struct PendingSet {
-    outgoing: HashMap<String, Pending<InitiatorState>>,
+    outgoing: HashMap<String, Pending<OutgoingState>>,
     incoming: HashMap<String, Pending<ResponderState>>,
 }
 
@@ -584,6 +791,15 @@ pub struct ControlOutcome {
     /// Response or confirmation object to send back, if any.
     pub reply: Option<Vec<u8>>,
     pub message: String,
+}
+
+/// The next protocol object to send after the user confirms the code.
+pub struct PairingConfirmation {
+    /// The confirmation object for the other device.
+    pub reply: Vec<u8>,
+    /// True for the responder's final object (the responder is now paired);
+    /// false for the initiator's confirmation, which still awaits the final.
+    pub final_reply: bool,
 }
 
 /// Shared pairing state used by the UI and both receivers. It owns the
@@ -647,13 +863,68 @@ impl PairingManager {
         pending.outgoing.insert(
             key,
             Pending {
-                state,
+                state: OutgoingState::Requested(state),
                 started: Instant::now(),
             },
         );
         Ok(request)
     }
 
+    /// Confirm the displayed fingerprint for `peer`.
+    ///
+    /// The initiator receives its confirmation object to send to the other
+    /// device. The responder, after the initiator's confirmation has arrived,
+    /// finalizes the pairing and returns the final object to send back.
+    pub fn confirm(&self, peer: &str) -> Result<PairingConfirmation> {
+        let key = normalize_key(peer);
+        let mut pending = self.pending.lock().expect("pairing lock");
+        pending.cleanup();
+        if let Some(entry) = pending.outgoing.get_mut(&key) {
+            return match &mut entry.state {
+                OutgoingState::Requested(_) => {
+                    bail!("the other device has not answered the pairing request yet")
+                }
+                OutgoingState::Verifying {
+                    verification,
+                    confirmed,
+                } => {
+                    if *confirmed {
+                        bail!(
+                            "the pairing code was already confirmed; waiting for the other device"
+                        );
+                    }
+                    *confirmed = true;
+                    Ok(PairingConfirmation {
+                        reply: verification.confirm_bytes().to_vec(),
+                        final_reply: false,
+                    })
+                }
+            };
+        }
+        let Some(entry) = pending.incoming.remove(&key) else {
+            bail!("no pairing is waiting for confirmation");
+        };
+        ensure!(
+            entry.state.initiator_confirmed(),
+            "the other device has not confirmed the pairing code yet"
+        );
+        let mut state = entry.state;
+        state.local_confirm();
+        let (reply, paired) = state.finish(&self.identity)?;
+        let name = paired.name.clone();
+        self.pin(&key, &paired)?;
+        let message = format!("Paired with {name}; files now use per-device encryption.");
+        self.events.send(Event::Pairing {
+            address: key,
+            name,
+            ok: true,
+            message: message.clone(),
+        });
+        Ok(PairingConfirmation {
+            reply,
+            final_reply: true,
+        })
+    }
     /// Forget an in-flight pairing for `peer`.
     pub fn cancel(&self, peer: &str) {
         let key = normalize_key(peer);
@@ -744,37 +1015,121 @@ impl PairingManager {
                 })
             }
             "response" => {
-                let state = self
-                    .pending
-                    .lock()
-                    .expect("pairing lock")
-                    .outgoing
-                    .remove(&key)
-                    .context("no outgoing pairing is waiting for this response")?;
-                let (confirm, paired) = finish_initiator(&self.identity, state.state, bytes)?;
-                let name = paired.name.clone();
-                self.pin(&key, &paired)?;
-                let message = format!("Paired with {name}; files now use per-device encryption.");
-                self.events.send(Event::Pairing {
+                let entry = {
+                    let mut pending = self.pending.lock().expect("pairing lock");
+                    let Some(entry) = pending.outgoing.get(&key) else {
+                        bail!("no outgoing pairing is waiting for this response");
+                    };
+                    if matches!(&entry.state, OutgoingState::Verifying { .. }) {
+                        bail!(
+                            "a pairing response was already received; compare the code and confirm"
+                        );
+                    }
+                    pending
+                        .outgoing
+                        .remove(&key)
+                        .expect("checked outgoing pairing state")
+                };
+                let started = entry.started;
+                let state = match entry.state {
+                    OutgoingState::Requested(state) => state,
+                    OutgoingState::Verifying { .. } => {
+                        bail!(
+                            "a pairing response was already received; compare the code and confirm"
+                        )
+                    }
+                };
+                let verification = verify_response(&self.identity, state, bytes)?;
+                let code = verification.code().to_string();
+                let name = verification.peer_name().to_string();
+                {
+                    let mut pending = self.pending.lock().expect("pairing lock");
+                    if pending.outgoing.contains_key(&key) {
+                        bail!("a pairing response is already waiting for confirmation");
+                    }
+                    pending.outgoing.insert(
+                        key.clone(),
+                        Pending {
+                            state: OutgoingState::Verifying {
+                                verification,
+                                confirmed: false,
+                            },
+                            started,
+                        },
+                    );
+                }
+                self.events.send(Event::PairingVerification {
                     address: key.clone(),
                     name: name.clone(),
-                    ok: true,
-                    message: message.clone(),
+                    code: code.clone(),
                 });
+                let message = format!(
+                    "Pairing response from {name}. Compare code {code} on both devices, then confirm."
+                );
                 Ok(ControlOutcome {
-                    reply: Some(confirm),
+                    reply: None,
                     message,
                 })
             }
             "confirm" => {
-                let state = self
-                    .pending
-                    .lock()
-                    .expect("pairing lock")
-                    .incoming
-                    .remove(&key)
-                    .context("no incoming pairing is waiting for this confirmation")?;
-                let paired = state.state.finish(bytes)?;
+                let mut pending = self.pending.lock().expect("pairing lock");
+                let Some(entry) = pending.incoming.get_mut(&key) else {
+                    bail!("no incoming pairing is waiting for this confirmation");
+                };
+                if entry.state.initiator_confirmed() {
+                    let message = "Pairing confirmation was already received; compare the code and confirm on this device.".to_string();
+                    return Ok(ControlOutcome {
+                        reply: None,
+                        message,
+                    });
+                }
+                if let Err(error) = entry.state.verify_initiator_confirm(bytes) {
+                    pending.incoming.remove(&key);
+                    return Err(error);
+                }
+                let code = entry.state.code().to_string();
+                let name = entry.state.peer_name().to_string();
+                self.events.send(Event::PairingVerification {
+                    address: key.clone(),
+                    name: name.clone(),
+                    code: code.clone(),
+                });
+                let message = format!(
+                    "Initiator confirmed. Compare code {code} on both devices, then confirm."
+                );
+                Ok(ControlOutcome {
+                    reply: None,
+                    message,
+                })
+            }
+            "final" => {
+                let paired = {
+                    let mut pending = self.pending.lock().expect("pairing lock");
+                    let entry = pending
+                        .outgoing
+                        .get(&key)
+                        .context("no outgoing pairing is waiting for this final confirmation")?;
+                    let verification = match &entry.state {
+                        OutgoingState::Requested(_) => {
+                            bail!(
+                                "a pairing final arrived before the pairing response was processed"
+                            )
+                        }
+                        OutgoingState::Verifying {
+                            verification,
+                            confirmed,
+                        } => {
+                            ensure!(
+                                *confirmed,
+                                "the pairing code was not confirmed on this device yet"
+                            );
+                            verification
+                        }
+                    };
+                    let paired = verification.finish(bytes)?;
+                    pending.outgoing.remove(&key);
+                    paired
+                };
                 let name = paired.name.clone();
                 self.pin(&key, &paired)?;
                 let message = format!("Paired with {name}; files now use per-device encryption.");
@@ -812,14 +1167,14 @@ impl PairingManager {
     }
 }
 
-/// Sign the initiator's confirmation with the long-term identity. This is
-/// separate from [`InitiatorState`] because that state deliberately does not
-/// keep another copy of the signing key.
-fn finish_initiator(
+/// Validate the responder's response, derive the fingerprint, and prepare the
+/// initiator's confirmation object. Nothing is pinned and the confirmation is
+/// not returned to the transport until the user confirms the code.
+fn verify_response(
     identity: &DeviceIdentity,
     mut state: InitiatorState,
     response: &[u8],
-) -> Result<(Vec<u8>, PairedPeer)> {
+) -> Result<InitiatorVerification> {
     let spake = state
         .spake
         .take()
@@ -847,7 +1202,7 @@ fn finish_initiator(
     let response_key = hkdf32(
         &shared,
         &state.request_hash,
-        b"Kalo pairing response proof v1",
+        b"Kalo pairing response proof v2",
     );
     let expected = hmac32(
         &response_key,
@@ -871,9 +1226,15 @@ fn finish_initiator(
     let session = Zeroizing::new(hkdf32(
         &shared,
         &transcript_hash,
-        b"Kalo pairing session v1",
+        b"Kalo pairing session v2",
     ));
-    let confirm_key = hkdf32(&session[..], &transcript_hash, b"Kalo pairing confirm v1");
+    let (fingerprint, code) = pairing_fingerprint(
+        &session[..],
+        &transcript_hash,
+        &identity.public(),
+        &parsed.public,
+    );
+    let confirm_key = hkdf32(&session[..], &transcript_hash, b"Kalo pairing confirm v2");
     let proof = hmac32(&confirm_key, &[b"initiator", &transcript_hash]);
     let confirm = PairWire {
         magic: PAIR_MAGIC.into(),
@@ -891,16 +1252,17 @@ fn finish_initiator(
         sig: hex::encode(signature),
         ..confirm
     };
-    let bytes = serialize_wire(&confirm)?;
-
-    let (a2b, b2a) = derive_chains(&session[..], &transcript_hash);
-    let paired = PairedPeer {
-        public: parsed.public,
-        name: clean_name(&parsed.wire.name),
-        send_chain: a2b,
-        recv_chain: b2a,
-    };
-    Ok((bytes, paired))
+    let confirm = serialize_wire(&confirm)?;
+    Ok(InitiatorVerification {
+        session,
+        transcript_hash,
+        peer_public: parsed.public,
+        peer_name: clean_name(&parsed.wire.name),
+        nonce: state.nonce,
+        fingerprint,
+        code,
+        confirm,
+    })
 }
 
 impl PendingSet {
@@ -983,23 +1345,38 @@ mod tests {
         }
     }
 
-    fn complete_pairing(
+    fn complete_pairing_with_codes(
         alice: &DeviceIdentity,
         bob: &DeviceIdentity,
         passphrase: &str,
-    ) -> (PairedPeer, PairedPeer) {
+    ) -> (PairedPeer, PairedPeer, String, String) {
         let (request, alice_state) = start_pairing(alice, passphrase).unwrap();
-        let (response, bob_state) = accept_request(bob, passphrase, &request).unwrap();
-        let (confirm, alice_paired) = finish_initiator(alice, alice_state, &response).unwrap();
-        let bob_paired = bob_state.finish(&confirm).unwrap();
-        (alice_paired, bob_paired)
+        let (response, mut bob_state) = accept_request(bob, passphrase, &request).unwrap();
+        let verification = verify_response(alice, alice_state, &response).unwrap();
+        let alice_code = verification.code().to_string();
+        let confirm = verification.confirm_bytes().to_vec();
+        bob_state.verify_initiator_confirm(&confirm).unwrap();
+        let bob_code = bob_state.code().to_string();
+        bob_state.local_confirm();
+        let (final_bytes, bob_paired) = bob_state.finish(bob).unwrap();
+        let alice_paired = verification.finish(&final_bytes).unwrap();
+        (alice_paired, bob_paired, alice_code, bob_code)
     }
 
     #[test]
     fn pairing_derives_matching_directional_chains() {
         let alice = identity("Alice");
         let bob = identity("Bob");
-        let (a, b) = complete_pairing(&alice, &bob, PASSPHRASE);
+        let (a, b, alice_code, bob_code) = complete_pairing_with_codes(&alice, &bob, PASSPHRASE);
+        assert_eq!(alice_code, bob_code);
+        assert_eq!(alice_code.len(), 9);
+        assert_eq!(alice_code.as_bytes()[4], b' ');
+        assert!(
+            alice_code
+                .bytes()
+                .enumerate()
+                .all(|(index, byte)| index == 4 || byte.is_ascii_digit())
+        );
         assert_eq!(a.public, bob.public());
         assert_eq!(b.public, alice.public());
         assert_eq!(a.name, "Bob");
@@ -1030,7 +1407,7 @@ mod tests {
     #[test]
     fn pairing_verification_rejects_weak_keys_and_malleable_signatures() {
         let alice = identity("Alice");
-        let message = b"KaloPair signature v1 test";
+        let message = b"KaloPair signature v2 test";
         let valid = alice.sign(message);
         DeviceIdentity::verify(&alice.public(), message, &valid).unwrap();
 
@@ -1063,7 +1440,10 @@ mod tests {
         let bob = identity("Bob");
         let (request, alice_state) = start_pairing(&alice, PASSPHRASE).unwrap();
         let (response, _) = accept_request(&bob, "a different long passphrase", &request).unwrap();
-        let error = finish_initiator(&alice, alice_state, &response).unwrap_err();
+        let error = match verify_response(&alice, alice_state, &response) {
+            Ok(_) => panic!("a response derived with another passphrase must be rejected"),
+            Err(error) => error,
+        };
         assert!(format!("{error:#}").contains("proof"));
     }
 
@@ -1082,7 +1462,7 @@ mod tests {
         let mut wire: serde_json::Value = serde_json::from_slice(&response).unwrap();
         wire["proof"] = "00".repeat(32).into();
         let tampered = serde_json::to_vec(&wire).unwrap();
-        assert!(finish_initiator(&alice, alice_state, &tampered).is_err());
+        assert!(verify_response(&alice, alice_state, &tampered).is_err());
     }
 
     #[test]
@@ -1090,21 +1470,36 @@ mod tests {
         let alice = identity("Alice");
         let bob = identity("Bob");
         let (request, _) = start_pairing(&alice, PASSPHRASE).unwrap();
-        let (_, first_bob_state) = accept_request(&bob, PASSPHRASE, &request).unwrap();
+        let (_, mut first_bob_state) = accept_request(&bob, PASSPHRASE, &request).unwrap();
 
         let (other_request, other_alice) = start_pairing(&alice, PASSPHRASE).unwrap();
         let (other_response, _) = accept_request(&bob, PASSPHRASE, &other_request).unwrap();
-        let (other_confirm, _) = finish_initiator(&alice, other_alice, &other_response).unwrap();
-        assert!(first_bob_state.finish(&other_confirm).is_err());
+        let other_verification = verify_response(&alice, other_alice, &other_response).unwrap();
+        assert!(
+            first_bob_state
+                .verify_initiator_confirm(other_verification.confirm_bytes())
+                .is_err()
+        );
+    }
+
+    fn pairing_codes(rx: &mut tokio::sync::broadcast::Receiver<Event>) -> Vec<String> {
+        let mut codes = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let Event::PairingVerification { code, .. } = event {
+                codes.push(code);
+            }
+        }
+        codes
     }
 
     #[test]
-    fn manager_pins_both_directions_after_three_objects() {
+    fn manager_requires_both_confirmations_before_pinning() {
         let alice = identity("Alice");
         let bob = identity("Bob");
         let alice_trust = TrustStore::in_memory();
         let bob_trust = TrustStore::in_memory();
-        let sink = EventSink::new(32);
+        let sink = EventSink::new(64);
+        let mut rx = sink.subscribe();
         let alice_manager = PairingManager::new(alice, alice_trust.clone(), sink.clone());
         let bob_manager = PairingManager::new(bob, bob_trust.clone(), sink);
 
@@ -1114,16 +1509,50 @@ mod tests {
             .unwrap()
             .reply
             .unwrap();
+        assert!(!bob_trust.is_paired("AA:BB"));
+        assert!(pairing_codes(&mut rx).is_empty());
+
         let outcome = alice_manager
             .handle_bytes("AA:BB", &response, PASSPHRASE)
             .unwrap();
-        let confirm = outcome.reply.unwrap();
-        let final_outcome = bob_manager
-            .handle_bytes("AA:BB", &confirm, PASSPHRASE)
+        assert!(
+            outcome.reply.is_none(),
+            "the response must wait for confirmation"
+        );
+        assert!(!alice_trust.is_paired("AA:BB"));
+        let alice_codes = pairing_codes(&mut rx);
+        assert_eq!(alice_codes.len(), 1);
+
+        let alice_confirmation = alice_manager.confirm("AA:BB").unwrap();
+        assert!(!alice_confirmation.final_reply);
+        assert!(
+            !alice_trust.is_paired("AA:BB"),
+            "confirming locally does not pin"
+        );
+        assert!(
+            alice_manager.confirm("AA:BB").is_err(),
+            "a code cannot be confirmed twice"
+        );
+
+        let confirm_outcome = bob_manager
+            .handle_bytes("AA:BB", &alice_confirmation.reply, PASSPHRASE)
+            .unwrap();
+        assert!(confirm_outcome.reply.is_none());
+        assert!(!bob_trust.is_paired("AA:BB"));
+        let bob_codes = pairing_codes(&mut rx);
+        assert_eq!(bob_codes.len(), 1);
+        assert_eq!(alice_codes[0], bob_codes[0]);
+
+        let bob_confirmation = bob_manager.confirm("AA:BB").unwrap();
+        assert!(bob_confirmation.final_reply);
+        assert!(bob_trust.is_paired("AA:BB"));
+        assert!(!alice_trust.is_paired("AA:BB"));
+
+        let final_outcome = alice_manager
+            .handle_bytes("AA:BB", &bob_confirmation.reply, PASSPHRASE)
             .unwrap();
         assert!(final_outcome.reply.is_none());
         assert!(alice_trust.is_paired("AA:BB"));
-        assert!(bob_trust.is_paired("AA:BB"));
         assert_eq!(
             alice_trust.outgoing_chain("AA:BB").unwrap().key,
             bob_trust.incoming_chain("AA:BB").unwrap().key
@@ -1156,8 +1585,13 @@ mod tests {
         assert!(format!("{error:#}").contains("already in progress"));
 
         // The first handshake is still intact and can be completed.
-        let (confirm, _) = finish_initiator(&alice, alice_state, &response1).unwrap();
-        manager.handle_bytes("AA:BB", &confirm, PASSPHRASE).unwrap();
+        let verification = verify_response(&alice, alice_state, &response1).unwrap();
+        let confirm = verification.confirm_bytes().to_vec();
+        let outcome = manager.handle_bytes("AA:BB", &confirm, PASSPHRASE).unwrap();
+        assert!(outcome.reply.is_none());
+        let confirmation = manager.confirm("AA:BB").unwrap();
+        assert!(confirmation.final_reply);
+        let _ = verification.finish(&confirmation.reply).unwrap();
     }
 
     #[test]
@@ -1193,6 +1627,152 @@ mod tests {
             Err(error) => error,
         };
         assert!(format!("{error:#}").contains("too many pairing requests"));
+    }
+
+    #[test]
+    fn a_duplicate_response_does_not_drop_the_pending_confirmation() {
+        let alice = identity("Alice");
+        let bob = identity("Bob");
+        let alice_trust = TrustStore::in_memory();
+        let bob_trust = TrustStore::in_memory();
+        let sink = EventSink::new(32);
+        let alice_manager = PairingManager::new(alice, alice_trust.clone(), sink.clone());
+        let bob_manager = PairingManager::new(bob, bob_trust.clone(), sink);
+
+        let request = alice_manager.begin("AA:BB", PASSPHRASE).unwrap();
+        let response = bob_manager
+            .handle_bytes("AA:BB", &request, PASSPHRASE)
+            .unwrap()
+            .reply
+            .unwrap();
+        alice_manager
+            .handle_bytes("AA:BB", &response, PASSPHRASE)
+            .unwrap();
+        let error = match alice_manager.handle_bytes("AA:BB", &response, PASSPHRASE) {
+            Ok(_) => panic!("a duplicate pairing response must be rejected"),
+            Err(error) => error,
+        };
+        assert!(format!("{error:#}").contains("already received"));
+
+        let confirmation = alice_manager.confirm("AA:BB").unwrap();
+        assert!(!confirmation.final_reply);
+        bob_manager
+            .handle_bytes("AA:BB", &confirmation.reply, PASSPHRASE)
+            .unwrap();
+        let final_reply = bob_manager.confirm("AA:BB").unwrap();
+        assert!(final_reply.final_reply);
+        alice_manager
+            .handle_bytes("AA:BB", &final_reply.reply, PASSPHRASE)
+            .unwrap();
+        assert!(alice_trust.is_paired("AA:BB"));
+        assert!(bob_trust.is_paired("AA:BB"));
+    }
+
+    #[test]
+    fn cancelling_before_confirmation_leaves_no_trust() {
+        let alice = identity("Alice");
+        let bob = identity("Bob");
+        let alice_trust = TrustStore::in_memory();
+        let bob_trust = TrustStore::in_memory();
+        let sink = EventSink::new(32);
+        let alice_manager = PairingManager::new(alice, alice_trust.clone(), sink.clone());
+        let bob_manager = PairingManager::new(bob, bob_trust.clone(), sink);
+
+        let request = alice_manager.begin("AA:BB", PASSPHRASE).unwrap();
+        let response = bob_manager
+            .handle_bytes("AA:BB", &request, PASSPHRASE)
+            .unwrap()
+            .reply
+            .unwrap();
+        alice_manager
+            .handle_bytes("AA:BB", &response, PASSPHRASE)
+            .unwrap();
+        alice_manager.cancel("AA:BB");
+        assert!(alice_manager.confirm("AA:BB").is_err());
+        assert!(bob_manager.confirm("AA:BB").is_err());
+        assert!(!alice_trust.is_pinned("AA:BB"));
+        assert!(!bob_trust.is_pinned("AA:BB"));
+    }
+
+    #[test]
+    fn a_stale_confirmation_is_rejected_after_cancellation() {
+        let alice = identity("Alice");
+        let bob = identity("Bob");
+        let alice_trust = TrustStore::in_memory();
+        let bob_trust = TrustStore::in_memory();
+        let sink = EventSink::new(32);
+        let alice_manager = PairingManager::new(alice, alice_trust.clone(), sink.clone());
+        let bob_manager = PairingManager::new(bob, bob_trust.clone(), sink);
+
+        let request = alice_manager.begin("AA:BB", PASSPHRASE).unwrap();
+        let response = bob_manager
+            .handle_bytes("AA:BB", &request, PASSPHRASE)
+            .unwrap()
+            .reply
+            .unwrap();
+        alice_manager
+            .handle_bytes("AA:BB", &response, PASSPHRASE)
+            .unwrap();
+        let confirmation = alice_manager.confirm("AA:BB").unwrap();
+        bob_manager
+            .handle_bytes("AA:BB", &confirmation.reply, PASSPHRASE)
+            .unwrap();
+        bob_manager.cancel("AA:BB");
+        assert!(bob_manager.confirm("AA:BB").is_err());
+        assert!(
+            bob_manager
+                .handle_bytes("AA:BB", &confirmation.reply, PASSPHRASE)
+                .is_err(),
+            "a late confirmation must not revive a cancelled pairing"
+        );
+        assert!(!alice_trust.is_pinned("AA:BB"));
+        assert!(!bob_trust.is_pinned("AA:BB"));
+    }
+
+    #[test]
+    fn legacy_pairing_objects_are_rejected() {
+        let alice = identity("Alice");
+        let bob = identity("Bob");
+        let (request, _) = start_pairing(&alice, PASSPHRASE).unwrap();
+        let legacy = String::from_utf8(request)
+            .unwrap()
+            .replace(PAIR_MAGIC, LEGACY_PAIR_MAGIC);
+        let error = match accept_request(&bob, PASSPHRASE, legacy.as_bytes()) {
+            Ok(_) => panic!("a legacy pairing request must be rejected"),
+            Err(error) => error,
+        };
+        assert!(
+            format!("{error:#}").contains("older Kalo pairing version"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn fingerprint_code_is_deterministic_and_bound_to_identities() {
+        let session = [1u8; 32];
+        let transcript = [2u8; 32];
+        let initiator = [3u8; 32];
+        let responder = [4u8; 32];
+        let (digest, code) = pairing_fingerprint(&session, &transcript, &initiator, &responder);
+        let (again, same_code) = pairing_fingerprint(&session, &transcript, &initiator, &responder);
+        assert_eq!(digest, again);
+        assert_eq!(code, same_code);
+        assert_eq!(code.len(), 9);
+        assert_eq!(code.as_bytes()[4], b' ');
+        assert!(
+            code.bytes()
+                .enumerate()
+                .all(|(index, byte)| index == 4 || byte.is_ascii_digit())
+        );
+        let (changed_identity, _) =
+            pairing_fingerprint(&session, &transcript, &[5u8; 32], &responder);
+        assert_ne!(digest, changed_identity);
+        let (changed_session, _) =
+            pairing_fingerprint(&[9u8; 32], &transcript, &initiator, &responder);
+        assert_ne!(digest, changed_session);
+        let (changed_transcript, _) =
+            pairing_fingerprint(&session, &[7u8; 32], &initiator, &responder);
+        assert_ne!(digest, changed_transcript);
     }
 
     #[test]

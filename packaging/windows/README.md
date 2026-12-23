@@ -16,5 +16,7 @@ publishes a standalone `kalo-windows-x64.exe` in the rolling latest GitHub
 release.
 
 There is no installer, Start-menu entry, file association or background OPP
-service registration yet. An MSI/WiX package and code signing remain on the
+service registration yet. The Windows notification-area icon is implemented
+in the shared tray module but still needs validation on physical Windows
+hardware. An MSI/WiX package and code signing remain on the
 [roadmap](../../TODO.md).

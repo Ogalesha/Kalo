@@ -18,7 +18,7 @@ maps every confirmed finding to its fix, test, and validation evidence.
 | Fixed in the audit commit `beb1bb7` | 18 |
 | Unresolved confirmed code findings | 0 |
 | High / Medium / Low / Informational | 2 / 7 / 8 / 1 |
-| New or strengthened regression tests | 15+ (audit suite: 143; current suite: 182) |
+| New or strengthened regression tests | 15+ (audit suite: 143; current suite: 190) |
 | Dependencies updated | 0 |
 | Known `cargo audit` vulnerabilities | 0 |
 | Remaining `cargo audit` warnings | 6 |
@@ -136,7 +136,7 @@ untouched by the audit.
 - `trust::tests::incoming_ratchet_accepts_forward_skips_and_rejects_rewinds`
 - `trust::tests::concurrent_trust_writes_do_not_lose_entries`
 
-Full suite result: **182 passed, 0 failed**.
+Full suite result: **190 passed, 0 failed**.
 
 ## 5. Commands and results
 

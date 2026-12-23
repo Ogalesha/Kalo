@@ -26,7 +26,7 @@ use crate::platform::{
 use crate::selection::Selection;
 use crate::settings::{SaveDir, Settings, ThemeKind};
 use crate::transfer::{Cancel, CancelHandle, batch_position};
-use crate::trust::{Authorizer, IncomingPolicy, TrustStore};
+use crate::trust::{Authorizer, IncomingPolicy, TrustStore, normalize_key};
 
 /// Shared handles for the event-pump subscription. iced 0.14 builds
 /// subscriptions from plain `fn` builders, so the state must be static.
@@ -111,9 +111,21 @@ pub enum Message {
     ClearEncryptionPassphrase,
     PairDevice,
     CancelPairing,
+    ConfirmPairingCode {
+        address: String,
+    },
+    RejectPairingCode {
+        address: String,
+    },
     PairingRequestSent {
         address: String,
         name: String,
+        result: Result<(), String>,
+    },
+    PairingReplySent {
+        address: String,
+        name: String,
+        final_reply: bool,
         result: Result<(), String>,
     },
     PickSaveFolder,
@@ -238,8 +250,20 @@ struct App {
     /// request stops blocking the UI after the protocol timeout.
     pairing_started: Option<std::time::Instant>,
     pairing_error: Option<String>,
+    /// Pairing exchanges waiting for the user to compare an out-of-band code.
+    pairing_verifications: Vec<PairingVerificationUi>,
     demo: bool,
     tray_ready: bool,
+}
+
+#[derive(Debug, Clone)]
+struct PairingVerificationUi {
+    address: String,
+    name: String,
+    code: String,
+    started: Instant,
+    /// The local user confirmed; waiting for the other device.
+    waiting: bool,
 }
 
 impl App {
@@ -498,6 +522,7 @@ pub fn run() -> iced::Result {
                 pairing_target: None,
                 pairing_started: None,
                 pairing_error: None,
+                pairing_verifications: Vec::new(),
                 demo,
                 tray_ready,
             };
@@ -950,11 +975,139 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::CancelPairing => {
-            if let Some(address) = app.pairing_target.take()
-                && let Some(pairing) = &app.pairing
+        Message::ConfirmPairingCode { address } => {
+            let key = normalize_key(&address);
+            let name = app
+                .pairing_verifications
+                .iter()
+                .find(|prompt| normalize_key(&prompt.address) == key)
+                .map(|prompt| prompt.name.clone())
+                .unwrap_or_else(|| key.clone());
+            let Some(pairing) = app.pairing.clone() else {
+                app.pairing_error =
+                    Some("Paired-device encryption is unavailable on this device.".into());
+                return Task::none();
+            };
+            match pairing.confirm(&key) {
+                Ok(confirmation) => {
+                    if let Some(prompt) = app
+                        .pairing_verifications
+                        .iter_mut()
+                        .find(|prompt| normalize_key(&prompt.address) == key)
+                    {
+                        prompt.waiting = true;
+                    }
+                    let tx = app.tx.clone();
+                    let address_for_result = key.clone();
+                    let final_reply = confirmation.final_reply;
+                    Task::perform(
+                        async move {
+                            platform::send_control(&key, &confirmation.reply, &tx)
+                                .await
+                                .map_err(|error| format!("{error:#}"))
+                        },
+                        move |result| Message::PairingReplySent {
+                            address: address_for_result.clone(),
+                            name: name.clone(),
+                            final_reply,
+                            result,
+                        },
+                    )
+                }
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    app.pairing_verifications
+                        .retain(|prompt| normalize_key(&prompt.address) != key);
+                    if app
+                        .pairing_target
+                        .as_deref()
+                        .is_some_and(|target| normalize_key(target) == key)
+                        && (message.contains("no pairing") || message.contains("not answered"))
+                    {
+                        app.pairing_busy = false;
+                        app.pairing_target = None;
+                        app.pairing_started = None;
+                    }
+                    app.pairing_error = Some(message.clone());
+                    app.log(format!("Couldn't confirm pairing: {message}"));
+                    Task::none()
+                }
+            }
+        }
+        Message::RejectPairingCode { address } => {
+            let key = normalize_key(&address);
+            if let Some(pairing) = &app.pairing {
+                pairing.cancel(&key);
+            }
+            app.pairing_verifications
+                .retain(|prompt| normalize_key(&prompt.address) != key);
+            if app
+                .pairing_target
+                .as_deref()
+                .is_some_and(|target| normalize_key(target) == key)
             {
-                pairing.cancel(&address);
+                app.pairing_busy = false;
+                app.pairing_target = None;
+                app.pairing_started = None;
+            }
+            app.pairing_error = None;
+            app.log("Pairing cancelled before confirmation.");
+            Task::none()
+        }
+        Message::PairingReplySent {
+            address,
+            name,
+            final_reply,
+            result,
+        } => {
+            let key = normalize_key(&address);
+            match result {
+                Ok(()) => {
+                    if final_reply {
+                        app.log(format!("Final pairing confirmation sent to {name}."));
+                    } else {
+                        app.log(format!(
+                            "Pairing confirmation sent to {name}; waiting for the other device to confirm…"
+                        ));
+                    }
+                }
+                Err(error) => {
+                    if final_reply {
+                        app.log(format!(
+                            "Paired locally, but the final reply to {name} could not be delivered: {error}"
+                        ));
+                    } else {
+                        if let Some(pairing) = &app.pairing {
+                            pairing.cancel(&key);
+                        }
+                        app.pairing_verifications
+                            .retain(|prompt| normalize_key(&prompt.address) != key);
+                        if app
+                            .pairing_target
+                            .as_deref()
+                            .is_some_and(|target| normalize_key(target) == key)
+                        {
+                            app.pairing_busy = false;
+                            app.pairing_target = None;
+                            app.pairing_started = None;
+                        }
+                        let message =
+                            format!("Couldn't send the pairing confirmation to {name}: {error}");
+                        app.pairing_error = Some(message.clone());
+                        app.log(message);
+                    }
+                }
+            }
+            Task::none()
+        }
+        Message::CancelPairing => {
+            if let Some(address) = app.pairing_target.take() {
+                if let Some(pairing) = &app.pairing {
+                    pairing.cancel(&address);
+                }
+                let key = normalize_key(&address);
+                app.pairing_verifications
+                    .retain(|prompt| normalize_key(&prompt.address) != key);
             }
             app.pairing_busy = false;
             app.pairing_started = None;
@@ -1098,7 +1251,10 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::batch(tasks)
         }
         Message::TrayShow => show_window(),
-        Message::TrayQuit => iced::exit(),
+        Message::TrayQuit => {
+            crate::tray::shutdown();
+            iced::exit()
+        }
         Message::WindowCloseRequested(id) => {
             if app.tray_ready {
                 iced::window::set_mode(id, iced::window::Mode::Hidden)
@@ -1310,26 +1466,99 @@ fn handle_event(app: &mut App, event: Event) -> Task<Message> {
             ok,
             message,
         } => {
-            app.pairing_busy = false;
-            app.pairing_target = None;
-            app.pairing_started = None;
+            let key = normalize_key(&address);
+            let had_prompt = app
+                .pairing_verifications
+                .iter()
+                .any(|prompt| normalize_key(&prompt.address) == key);
+            app.pairing_verifications
+                .retain(|prompt| normalize_key(&prompt.address) != key);
+            let matches_outgoing = app
+                .pairing_target
+                .as_deref()
+                .is_some_and(|target| normalize_key(target) == key);
+            if matches_outgoing {
+                app.pairing_busy = false;
+                app.pairing_target = None;
+                app.pairing_started = None;
+            }
             if ok {
-                app.pairing_error = None;
+                if matches_outgoing || had_prompt {
+                    app.pairing_error = None;
+                }
                 app.log(format!("{message} ({address}, {name})"));
             } else {
-                app.pairing_error = Some(message.clone());
+                if matches_outgoing || had_prompt {
+                    app.pairing_error = Some(message.clone());
+                }
                 app.log(format!("Pairing failed: {message}"));
             }
+        }
+        Event::PairingVerification {
+            address,
+            name,
+            code,
+        } => {
+            let key = normalize_key(&address);
+            let prompt = PairingVerificationUi {
+                address: key.clone(),
+                name: name.clone(),
+                code: code.clone(),
+                started: Instant::now(),
+                waiting: false,
+            };
+            if let Some(existing) = app
+                .pairing_verifications
+                .iter_mut()
+                .find(|prompt| normalize_key(&prompt.address) == key)
+            {
+                *existing = prompt;
+            } else {
+                app.pairing_verifications.push(prompt);
+            }
+            app.log(format!(
+                "Verify pairing with {name}: compare code {code} on both devices, then confirm."
+            ));
         }
     }
     Task::none()
 }
 
-/// Stop showing a pairing request that the protocol has already abandoned.
-/// `PairingManager` prunes its own pending state on the next interaction; the
-/// UI has no such trigger, so the periodic tray tick also expires the visible
-/// request and cancels the manager entry so a late response cannot revive it.
+/// Stop showing a pairing request or code comparison that the protocol has
+/// already abandoned. `PairingManager` prunes its own pending state on the
+/// next interaction; the UI has no such trigger, so the periodic tray tick
+/// also expires visible prompts and cancels the manager entry so a late
+/// response or confirmation cannot revive it.
 fn expire_pairing(app: &mut App) {
+    let now = Instant::now();
+    let mut expired = Vec::new();
+    app.pairing_verifications.retain(|prompt| {
+        if now.duration_since(prompt.started) >= PAIRING_TIMEOUT {
+            expired.push(prompt.address.clone());
+            false
+        } else {
+            true
+        }
+    });
+    for address in expired {
+        let key = normalize_key(&address);
+        if let Some(pairing) = &app.pairing {
+            pairing.cancel(&key);
+        }
+        if app
+            .pairing_target
+            .as_deref()
+            .is_some_and(|target| normalize_key(target) == key)
+        {
+            app.pairing_busy = false;
+            app.pairing_target = None;
+            app.pairing_started = None;
+        }
+        let message =
+            "Pairing verification expired; the code was not confirmed in time.".to_string();
+        app.pairing_error = Some(message.clone());
+        app.log(message);
+    }
     if !app.pairing_busy {
         return;
     }
@@ -1339,10 +1568,13 @@ fn expire_pairing(app: &mut App) {
     if started.elapsed() < PAIRING_TIMEOUT {
         return;
     }
-    if let Some(address) = app.pairing_target.take()
-        && let Some(pairing) = &app.pairing
-    {
-        pairing.cancel(&address);
+    if let Some(address) = app.pairing_target.take() {
+        if let Some(pairing) = &app.pairing {
+            pairing.cancel(&address);
+        }
+        let key = normalize_key(&address);
+        app.pairing_verifications
+            .retain(|prompt| normalize_key(&prompt.address) != key);
     }
     app.pairing_busy = false;
     app.pairing_started = None;
@@ -2720,11 +2952,98 @@ fn encryption_row<'a>(
     .into()
 }
 
+fn pairing_verification_row<'a>(
+    app: &'a App,
+    prompt: &'a PairingVerificationUi,
+    p: &'a ui::Palette,
+) -> Element<'a, Message> {
+    let mut body = column![].spacing(5).width(Length::Fill);
+    body = body.push(
+        row![
+            text(format!("Verify pairing with {}", prompt.name))
+                .size(11.5)
+                .font(ui::MEDIUM)
+                .color(p.text),
+            badge("Compare code", p.accent_tint, p.accent_text),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center),
+    );
+    body = body.push(text(&prompt.code).size(23).font(ui::MONO).color(p.text));
+    body = body.push(
+        text(
+            "Check that both devices show this code, then confirm. Nothing is trusted \
+             until both sides confirm.",
+        )
+        .size(10)
+        .color(p.text_muted),
+    );
+    if app.pairing_verifications.len() > 1 {
+        body = body.push(
+            text(format!(
+                "{} other pairing request(s) waiting.",
+                app.pairing_verifications.len() - 1
+            ))
+            .size(10)
+            .color(p.text_muted),
+        );
+    }
+    if let Some(error) = app.pairing_error.as_deref() {
+        body = body.push(text(error).size(10).color(p.danger_text));
+    }
+    if prompt.waiting {
+        body = body.push(
+            row![
+                text("Waiting for the other device to confirm…")
+                    .size(10.5)
+                    .font(ui::MEDIUM)
+                    .color(p.text),
+                space().width(Length::Fill),
+                button(text("Cancel").size(10).font(ui::MEDIUM))
+                    .padding([3, 8])
+                    .style(ui::secondary_button)
+                    .on_press(Message::RejectPairingCode {
+                        address: prompt.address.clone(),
+                    }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    } else {
+        body = body.push(
+            row![
+                button(text("Codes match").size(10.5).font(ui::MEDIUM))
+                    .padding([4, 9])
+                    .style(ui::primary_button)
+                    .on_press(Message::ConfirmPairingCode {
+                        address: prompt.address.clone(),
+                    }),
+                button(text("Codes don't match").size(10.5).font(ui::MEDIUM))
+                    .padding([4, 9])
+                    .style(ui::secondary_button)
+                    .on_press(Message::RejectPairingCode {
+                        address: prompt.address.clone(),
+                    }),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+    }
+    container(body)
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(ui::inset)
+        .into()
+}
+
 fn pairing_row<'a>(
     app: &'a App,
     target: Option<&'a DeviceInfo>,
     p: &'a ui::Palette,
 ) -> Element<'a, Message> {
+    if let Some(prompt) = app.pairing_verifications.last() {
+        return pairing_verification_row(app, prompt, p);
+    }
     let paired = target.is_some_and(|device| app.trust.is_paired(&device.address));
     let busy = app.pairing_busy;
     let mut body = column![].spacing(2).width(Length::Fill);
@@ -3818,6 +4137,7 @@ mod tests {
             pairing_target: None,
             pairing_started: None,
             pairing_error: None,
+            pairing_verifications: Vec::new(),
             demo: true,
             tray_ready: false,
         }
@@ -4478,5 +4798,104 @@ mod tests {
         ));
         assert!(long.starts_with("…/"));
         assert!(long.ends_with("received files"));
+    }
+
+    #[test]
+    fn pairing_verification_event_adds_and_clears_the_prompt() {
+        let mut app = app();
+        let _ = handle_event(
+            &mut app,
+            Event::PairingVerification {
+                address: "aa:bb".into(),
+                name: "Bob".into(),
+                code: "1234 5678".into(),
+            },
+        );
+        assert_eq!(app.pairing_verifications.len(), 1);
+        assert_eq!(app.pairing_verifications[0].address, "AA:BB");
+        assert_eq!(app.pairing_verifications[0].code, "1234 5678");
+        assert!(!app.pairing_verifications[0].waiting);
+        assert!(
+            app.log
+                .iter()
+                .any(|line| line.contains("1234 5678") && line.contains("Bob"))
+        );
+
+        let _ = handle_event(
+            &mut app,
+            Event::Pairing {
+                address: "AA:BB".into(),
+                name: "Bob".into(),
+                ok: true,
+                message: "Paired with Bob".into(),
+            },
+        );
+        assert!(app.pairing_verifications.is_empty());
+        assert!(app.pairing_error.is_none());
+    }
+
+    #[test]
+    fn pairing_verification_prompt_expires_and_clears_outgoing_state() {
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("kalo-app-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let identity = DeviceIdentity::load_from(&dir.join("identity.json")).unwrap();
+        app.pairing = Some(PairingManager::new(
+            identity,
+            app.trust.clone(),
+            app.tx.clone(),
+        ));
+        app.pairing_busy = true;
+        app.pairing_target = Some("AA:BB".into());
+        app.pairing_started = Some(Instant::now());
+        app.pairing_verifications.push(PairingVerificationUi {
+            address: "AA:BB".into(),
+            name: "Bob".into(),
+            code: "1234 5678".into(),
+            started: Instant::now() - PAIRING_TIMEOUT - Duration::from_secs(1),
+            waiting: false,
+        });
+
+        let _ = update(&mut app, Message::PollTray);
+
+        assert!(app.pairing_verifications.is_empty());
+        assert!(!app.pairing_busy);
+        assert!(app.pairing_target.is_none());
+        assert!(app.pairing_started.is_none());
+        assert!(
+            app.pairing_error
+                .as_deref()
+                .is_some_and(|error| error.contains("verification expired"))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rejecting_a_pairing_code_clears_the_prompt_without_trusting() {
+        let mut app = app();
+        let _ = handle_event(
+            &mut app,
+            Event::PairingVerification {
+                address: "AA:BB".into(),
+                name: "Bob".into(),
+                code: "1234 5678".into(),
+            },
+        );
+        app.pairing_busy = true;
+        app.pairing_target = Some("aa:bb".into());
+        app.pairing_started = Some(Instant::now());
+
+        let _ = update(
+            &mut app,
+            Message::RejectPairingCode {
+                address: "AA:BB".into(),
+            },
+        );
+
+        assert!(app.pairing_verifications.is_empty());
+        assert!(!app.pairing_busy);
+        assert!(app.pairing_target.is_none());
+        assert!(app.pairing_error.is_none());
+        assert!(!app.trust.is_pinned("AA:BB"));
     }
 }

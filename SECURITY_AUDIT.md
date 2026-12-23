@@ -414,7 +414,7 @@ Windows GNU cross toolchain from LLVM-MinGW.
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets -- -D warnings` | clean |
-| `cargo test --all-targets` | 182 passed, 0 failed |
+| `cargo test --all-targets` | 190 passed, 0 failed |
 | `cargo build --release --locked` | success |
 | Windows GNU cross Clippy (all targets, `-D warnings`) | clean |
 | `cargo-audit audit` | 0 vulnerabilities, 6 warnings, exit 0 |
@@ -445,6 +445,12 @@ advisory recommends `lru >= 0.18.2`, but `cryoglyph 0.1.0` pins the 0.16
 major line and no newer `cryoglyph` release exists. A forced major-version
 override would be an unsupported dependency change, so it was not applied.
 Kalo does not call `lru` directly; the exposed path is iced's internal cache.
+
+Post-audit check (2026-12-23): RustSec published `RUSTSEC-2026-0649`,
+`RUSTSEC-2026-0650` and `RUSTSEC-2026-0659` for `serde_json 1.0.154` on
+2026-12-06. The lockfile now pins `serde_json 1.0.157`, which patches them;
+`cargo audit` reports 0 vulnerabilities and 11 allowed warnings (the six
+above plus yanked-registry warnings).
 
 ### Ed25519 verification
 

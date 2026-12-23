@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to Kalo are documented in this file.
+
+The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.1] - 2026-12-23
+
+### Added
+
+- Pairing fingerprint verification: a four-object `KALOPAIR2` exchange with an
+  8-digit code derived from the SPAKE2 session, the signed transcript and both
+  Ed25519 identities. Both users must compare and confirm the code before trust
+  or ratchet state is persisted; legacy `KALOPAIR1` objects are rejected and
+  existing paired devices keep their pinned trust and chains.
+- A native Windows notification-area icon with Open/Quit actions, a live
+  status tooltip, close-to-tray fallback and Explorer-restart recovery.
+- An opt-in Linux virtual-adapter harness (`scripts/e2e-virtual.sh`) for one
+  end-to-end CLI OPP transfer with isolated configuration, private D-Bus/BlueZ/
+  obexd services and cleanup.
+
+### Changed
+
+- Package version is now 0.1.1.
+- README, SECURITY.md, TODO.md and Windows packaging notes document the
+  pairing confirmation flow, Windows tray icon and virtual-adapter harness.
+
+### Security
+
+- Updated `serde_json` from 1.0.154 to 1.0.157 for `RUSTSEC-2026-0649`,
+  `RUSTSEC-2026-0650` and `RUSTSEC-2026-0659`, which affect JSON parsing of
+  untrusted input. `cargo audit` reports no vulnerabilities.

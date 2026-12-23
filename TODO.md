@@ -45,13 +45,16 @@
       and streaming receiver, device listing/discovery/pairing, and the shared
       `platform` facade, event contract and UI.
 - [ ] Validate the Windows backend on real Windows 10/11 hardware: send,
-      receive, pairing prompts, radio off/on, service conflicts and path
-      handling. Remove the experimental label only after that.
+      receive, pairing prompts including code confirmation, radio off/on,
+      service conflicts, path handling and the notification-area icon. Remove
+      the experimental label only after that.
 - [x] **Windows portable ZIP** — `packaging/windows/build-zip.ps1` builds
       `dist\kalo-<version>-<arch>.zip` with the executable, icon, README and
       license.
 - [ ] Add an MSI/WiX installer, Start-menu entry and code signing for Windows.
-- [ ] Add a Windows notification-area icon equivalent to the Linux tray.
+- [x] **Windows notification-area icon** — native `Shell_NotifyIconW` tray
+      window with the bundled icon, status tooltip, and Open/Quit actions;
+      close-to-tray fallback. Physical Windows validation is tracked above.
 - [x] **macOS sender and device backend** — IOBluetooth OPP sender with
       progress, cancellation and stall handling; paired/recent device listing;
       optional inquiry; pairing; adapter state; CLI support.
@@ -112,9 +115,11 @@
       `KALOENC2` with signed, directional HMAC-SHA256 hash ratchets, bounded
       forward skipping, replay rejection, and automatic encryption. The
       shared-passphrase `KALOENC1` mode remains for unpaired compatibility.
-- [ ] **Pairing fingerprint verification.** Add an out-of-band fingerprint
-      comparison or QR/display code so users can verify the pinned identity
-      instead of trusting the first SPAKE2 exchange.
+- [x] **Pairing fingerprint verification.** Four-object `KALOPAIR2` exchange
+      with an 8-digit code derived from the SPAKE2 session, transcript and both
+      Ed25519 identities, confirmed by the user on both devices before any
+      trust or ratchet is persisted. Legacy `KALOPAIR1` objects are rejected;
+      existing paired devices keep their pinned trust and chains.
 - [ ] **Revisit RUSTSEC-2026-0620.** The advisory affects only the nightly
       AVX-512 backend of `curve25519-dalek 4.1.3`, which Kalo never builds;
       `.cargo/audit.toml` records the scoped ignore. Drop the ignore once
@@ -145,8 +150,10 @@
 - [x] Add a macOS CI job that runs Clippy and tests, builds the universal app
       bundle, smoke-tests it, and publishes `kalo-macos-universal.zip` with
       checksums.
-- [ ] Add an end-to-end transfer test harness with two virtual Bluetooth
-      adapters where the environment allows it.
+- [ ] **Validate the virtual-adapter end-to-end harness.** The opt-in harness
+      is in `scripts/e2e-virtual.sh`; run and record evidence in a dedicated
+      root Linux environment with `/dev/vhci`, `btvirt`, no host adapters and
+      no running host `bluetoothd`/`obexd`. It exits `77` when unsupported.
 
 ## Full security audit and automatic remediation (planned)
 

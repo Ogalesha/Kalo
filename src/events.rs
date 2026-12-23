@@ -192,6 +192,13 @@ pub enum Event {
         ok: bool,
         message: String,
     },
+    /// Pairing reached the user-comparison step. Show `code` on both devices
+    /// and do not persist trust until the user confirms it.
+    PairingVerification {
+        address: String,
+        name: String,
+        code: String,
+    },
 }
 
 /// Fan-out sink for background events. A broadcast channel lets the UI
