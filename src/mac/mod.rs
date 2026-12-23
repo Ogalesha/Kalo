@@ -4,10 +4,11 @@
 //! `OBEXFileTransferServices`; devices are listed from the system's paired and
 //! recent lists, optionally enriched with an in-range inquiry.
 //!
-//! Receiving is deliberately not implemented: macOS exposes no public OPP
-//! server API. The system's own "Bluetooth Sharing" receiver (System Settings
-//! → General → Sharing) handles incoming files, so the Kalo receiver reports
-//! that clearly instead of pretending to listen.
+//! Receiving is not implemented: Kalo does not run a native macOS OPP
+//! receiver. Public IOBluetooth OBEX server primitives exist but are
+//! unvalidated for that role. The system's own "Bluetooth Sharing" receiver
+//! (System Settings → General → Sharing) handles incoming files, so the Kalo
+//! receiver reports that clearly instead of pretending to listen.
 
 mod devices;
 mod obex;

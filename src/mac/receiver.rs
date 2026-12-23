@@ -1,10 +1,11 @@
 //! macOS receiver status.
 //!
-//! IOBluetooth exposes senders and the OBEX client API, but no public API for
-//! hosting an Object Push server. macOS ships that receiver as "Bluetooth
-//! Sharing" in System Settings → General → Sharing, which saves incoming
-//! files itself. Kalo therefore reports the receiver as off with instructions
-//! instead of advertising a service it cannot serve.
+//! Kalo does not implement a native OPP receiver on macOS. macOS ships its
+//! own "Bluetooth Sharing" receiver in System Settings → General → Sharing,
+//! which saves incoming files itself. Kalo therefore reports the receiver as
+//! off with instructions instead of advertising a service it cannot serve.
+//! Public IOBluetooth OBEX server primitives exist, but a native receiver is
+//! not implemented or validated.
 //!
 //! This is also the safer default: Kalo never opens an inbound RFCOMM listener
 //! on macOS, so no remote peer can reach the app through this backend.
@@ -28,8 +29,8 @@ pub fn new_pending() -> PendingTransfers {
     PendingTransfers
 }
 
-const REASON: &str = "macOS has no public OPP receiver API — enable Bluetooth Sharing \
-                       in System Settings → General → Sharing to receive files";
+const REASON: &str = "Kalo does not implement a native OPP receiver on macOS — enable \
+                       Bluetooth Sharing in System Settings → General → Sharing to receive files";
 
 /// The UI starts the receiver once; on macOS it only publishes the reason and
 /// then stays parked. `!` matches the other backends' supervisor signature.

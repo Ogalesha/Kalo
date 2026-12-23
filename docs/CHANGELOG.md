@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-23
+
+### Changed
+
+- Clarified macOS receiver documentation and status text: Kalo does not
+  implement a native macOS OPP receiver, while public IOBluetooth OBEX server
+  primitives exist and still need prototype validation before replacing the
+  system Bluetooth Sharing guidance.
+- Package version is now 0.1.2.
+
 ## [0.1.1] - 2026-12-23
 
 ### Added

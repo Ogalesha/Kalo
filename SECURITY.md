@@ -37,8 +37,9 @@ privacy of transfer metadata, and the confidentiality of transferred content.
   In an outgoing transfer the local user chooses the files; in an incoming
   transfer the peer can only push the object it announces, and the local user
   or trust policy decides whether to accept it and where it is saved.
-- On macOS, Kalo only acts as an OPP client. It never starts an inbound
-  listener, because Apple exposes no public OPP server API.
+- On macOS, Kalo only acts as an OPP client. It does not start an inbound
+  listener. Public IOBluetooth OBEX server primitives exist, but a native
+  macOS receiver is not implemented or validated.
 
 ### Safe sending
 

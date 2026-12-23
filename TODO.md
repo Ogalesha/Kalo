@@ -63,8 +63,12 @@
       ad-hoc signature, and CI uploads `kalo-macos-universal.zip`.
 - [ ] Validate the macOS backend on Apple hardware: Bluetooth permission
       prompt, pairing, send to a phone/PC, radio off/on, and codesigning.
-- [ ] **macOS receiver.** Apple exposes no public OPP server API. Continue
-      pointing users to Bluetooth Sharing unless a supported API appears.
+- [ ] **macOS receiver prototype.** Public IOBluetooth OBEX server primitives
+      exist (`IOBluetoothOBEXSession` with an incoming RFCOMM channel, OPP SDP
+      service publishing, channel-open notifications and OBEX server
+      responses), but a native receiver is not implemented or validated. Keep
+      pointing users to Bluetooth Sharing and prototype/test the public-API
+      path before changing that guidance.
 
 ## Security
 

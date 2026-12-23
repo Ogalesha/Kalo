@@ -3,8 +3,9 @@
 Kalo for macOS is distributed as an ad-hoc signed application bundle inside a
 ZIP archive. Sending uses Apple's IOBluetooth Object Push support; receiving is
 handled by macOS itself through **System Settings → General → Sharing →
-Bluetooth Sharing**, because Apple does not expose a public API for hosting an
-OPP receiver.
+Bluetooth Sharing**. Kalo does not implement a native macOS OPP receiver;
+public IOBluetooth OBEX server primitives exist but are not yet validated for
+that role.
 
 The published development build is a universal app (Apple Silicon and Intel)
 and is named `kalo-macos-universal.zip`. It is not notarized, so the first
