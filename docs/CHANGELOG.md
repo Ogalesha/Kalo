@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-24
+
+### Changed
+
+- Switched the macOS CI job to the `macos-15-intel` hosted runner to avoid
+  repeated arm64 runner acquisition failures; the universal application bundle
+  still builds both `x86_64` and `aarch64` targets.
+- Package version is now 0.1.6.
+
 ## [0.1.5] - 2026-12-24
 
 ### Changed
