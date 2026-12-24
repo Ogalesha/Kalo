@@ -8,7 +8,7 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -42,11 +42,14 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Check fuzz formatting
+        run: cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
+
       - name: Run Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --all-targets
+        run: cargo test --all-targets --locked
 
       - name: Build Ubuntu package
         run: ./packaging/ubuntu/build-deb.sh
@@ -74,10 +77,10 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Run Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --all-targets
+        run: cargo test --all-targets --locked
 
       - name: Build portable ZIP
         shell: powershell
@@ -125,7 +128,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo clippy --all-targets --message-format=json -- -D warnings 2>&1 | tee clippy.jsonl
+          cargo clippy --all-targets --locked --message-format=json -- -D warnings 2>&1 | tee clippy.jsonl
 
       - name: Report Clippy diagnostics
         if: failure()
@@ -178,7 +181,7 @@ jobs:
           PY
 
       - name: Run tests
-        run: cargo test --all-targets
+        run: cargo test --all-targets --locked
 
       - name: Build the application bundle
         run: ./packaging/macos/build-app.sh
@@ -211,7 +214,7 @@ jobs:
           workspaces: fuzz
 
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
 
       - name: Fuzz the OBEX parser
         run: cargo fuzz run obex_parser -- -max_total_time=60 -rss_limit_mb=2048

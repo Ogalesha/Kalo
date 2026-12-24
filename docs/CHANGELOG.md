@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-24
+
+### Changed
+
+- Hardened the GitHub Actions workflow: Cargo clippy/test commands run with
+  `--locked` on Linux, Windows and macOS, fuzz sources are checked with
+  rustfmt, `cargo-fuzz` is pinned to 0.13.2, and new pushes to `main` no longer
+  cancel an in-progress release run.
+- Package version is now 0.1.4.
+
 ## [0.1.3] - 2026-12-23
 
 ### Changed

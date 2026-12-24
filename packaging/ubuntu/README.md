@@ -9,7 +9,7 @@ Build a real `.deb` without installing `debhelper` or `cargo-deb`:
 The package is written to `dist/kalo_<version>-1_<arch>.deb`. Install it with:
 
 ```sh
-sudo apt install ./dist/kalo_0.1.3-1_amd64.deb
+sudo apt install ./dist/kalo_0.1.4-1_amd64.deb
 ```
 
 Remove it with `sudo apt remove kalo`.
