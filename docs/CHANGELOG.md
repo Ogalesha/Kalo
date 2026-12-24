@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-24
+
+### Changed
+
+- Added per-job timeouts to the GitHub Actions workflow so a stalled platform
+  job cannot block the rolling release indefinitely.
+- Package version is now 0.1.5.
+
 ## [0.1.4] - 2026-12-24
 
 ### Changed

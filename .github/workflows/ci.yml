@@ -17,6 +17,7 @@ jobs:
   linux:
     name: Linux
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -64,6 +65,7 @@ jobs:
   windows:
     name: Windows (experimental)
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -111,6 +113,7 @@ jobs:
   macos:
     name: macOS
     runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -201,6 +204,7 @@ jobs:
   fuzz:
     name: Fuzz
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -233,6 +237,7 @@ jobs:
   security:
     name: Dependency audit
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -249,6 +254,7 @@ jobs:
   arch:
     name: Arch Linux
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     container:
       image: archlinux:base-devel
     steps:
@@ -303,6 +309,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [linux, windows, macos, arch, fuzz, security]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
